@@ -66,9 +66,15 @@ def init(
     audio: Path = typer.Option(..., "--audio", "-a", help="Archivo de audio (mp3, wav, flac, ogg, m4a...)."),
     preset: str = typer.Option("trap_nation", "--preset", "-p", help="Preset base (ver `musicviz presets`)."),
     output: Optional[Path] = typer.Option(None, "--output", "-o", help="Ruta del video de salida."),
+    logo: Optional[Path] = typer.Option(None, "--logo", help="Plantilla: logo del artista o portada (trap_nation, ncs, monstercat)."),
+    background: Optional[Path] = typer.Option(None, "--background", "--fondo", help="Plantilla: imagen de fondo."),
+    artist: Optional[str] = typer.Option(None, "--artist", "--artista", help="Plantilla: nombre del artista (por defecto, del nombre del audio)."),
+    title: Optional[str] = typer.Option(None, "--title", "--titulo", help="Plantilla: título de la canción (por defecto, del nombre del audio)."),
+    match_colors: bool = typer.Option(True, "--match-colors/--no-match-colors", help="Plantilla: tomar los colores del logo."),
     force: bool = typer.Option(False, "--force", help="Sobrescribe si el proyecto ya existe."),
 ):
-    """Crea un proyecto YAML a partir de un preset. Edítalo para personalizar colores, capas y efectos."""
+    """Crea un proyecto YAML a partir de un preset. Con --logo/--background/--artist/--title usa la plantilla del
+    estilo (trap_nation, ncs, monstercat), que coloca las imágenes y los textos por ti."""
     from .presets import load_preset, preset_yaml
 
     if project.exists() and not force:
@@ -76,12 +82,29 @@ def init(
         raise typer.Exit(1)
     audio_str = str(audio)
     out_str = str(output) if output else f"{Path(audio).stem}_{preset}.mp4"
-    try:
-        load_preset(preset, audio_str, out_str)  # valida
-    except KeyError as exc:
-        console.print(f"[red]{exc}[/red]")
-        raise typer.Exit(1)
-    project.write_text(preset_yaml(preset, audio_str, out_str), encoding="utf-8")
+    use_template = any(v is not None for v in (logo, background, artist, title))
+    if use_template:
+        from .templates import TEMPLATES, make_from_template
+
+        if preset not in TEMPLATES:
+            console.print(f"[red]Las plantillas con logo y fondo son: {', '.join(TEMPLATES)} (pediste {preset!r}).[/red]")
+            raise typer.Exit(1)
+        for label, path in (("logo", logo), ("fondo", background)):
+            if path is not None and not path.is_file():
+                console.print(f"[red]No existe el archivo de {label}: {path}[/red]")
+                raise typer.Exit(1)
+        cfg = make_from_template(
+            preset, audio_str, logo=str(logo) if logo else None, background=str(background) if background else None,
+            artist=artist, title=title, match_colors=match_colors, output=out_str,
+        )
+        cfg.save(project)
+    else:
+        try:
+            load_preset(preset, audio_str, out_str)  # valida
+        except KeyError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(1)
+        project.write_text(preset_yaml(preset, audio_str, out_str), encoding="utf-8")
     console.print(f"[green]Proyecto creado:[/green] {project}\nEdítalo y luego ejecuta: [cyan]musicviz render {project}[/cyan]")
 
 

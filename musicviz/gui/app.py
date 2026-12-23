@@ -469,12 +469,15 @@ class App(tk.Tk):
         else:
             self._refresh_all()
         self.after(300, self._offer_recovery)
+        if not project_path:
+            self.after(600, self._maybe_welcome)
         self.after(2000, self._check_updates)
 
     # ------------------------------------------------------------------ construcción UI
     def _build_menu(self):
         menubar = tk.Menu(self)
         m = tk.Menu(menubar, tearoff=0)
+        m.add_command(label="Nuevo desde plantilla (logo + fondo)…", command=self._new_from_template, accelerator="Ctrl+T")
         m.add_command(label="Nuevo desde preset…", command=self._new_from_preset, accelerator="Ctrl+N")
         m.add_command(label="Abrir proyecto…", command=self._open_dialog, accelerator="Ctrl+O")
         self.recent_menu = tk.Menu(m, tearoff=0)
@@ -516,6 +519,7 @@ class App(tk.Tk):
         self.bind_all("<Control-y>", self._redo_cmd)
         self.bind_all("<Control-Shift-Z>", self._redo_cmd)
         self.bind_all("<Control-Shift-S>", lambda e: self._save_as())
+        self.bind_all("<Control-t>", lambda e: self._shortcut(e, self._new_from_template, in_text=True))
         self.bind_all("<space>", lambda e: self._shortcut(e, self._toggle_play))
         self.bind_all("<Home>", lambda e: self._shortcut(e, lambda: self._tl_seek(0.0)))
         self.bind_all("<Control-d>", lambda e: self._shortcut(e, self._dup_current))
@@ -552,6 +556,7 @@ class App(tk.Tk):
         ("Ctrl+G", "Abrir o cerrar la ventana OpenGL a resolución completa"),
         ("Ctrl+D", "Duplicar la capa, efecto o sección seleccionada"),
         ("Ctrl+Z / Ctrl+Y", "Deshacer / rehacer"),
+        ("Ctrl+T", "Nuevo proyecto desde plantilla: estilo, logo, fondo y nombres"),
         ("Ctrl+N / Ctrl+O", "Nuevo proyecto desde preset / abrir proyecto"),
         ("Ctrl+S / Ctrl+Mayús+S", "Guardar / guardar como"),
         ("F1", "Esta lista"),
@@ -628,7 +633,10 @@ class App(tk.Tk):
         paned.add(right, weight=1)
         self.preview = tk.Canvas(right, bg="#111118", highlightthickness=0, cursor="crosshair")
         self.preview.pack(fill="both", expand=True)
-        self.preview.create_text(20, 20, anchor="nw", text="Vista previa\n\nElige un archivo de audio para empezar", fill="#aaa", font=("TkDefaultFont", 12), tags="hint")
+        self.preview.create_text(
+            20, 20, anchor="nw", fill="#aaa", font=("TkDefaultFont", 12), tags="hint",
+            text="Vista previa\n\nElige un archivo de audio para empezar,\no crea el video en un paso con Archivo → Nuevo desde plantilla (Ctrl+T):\nestilo Trap Nation, NCS o Monstercat con tu logo y tu imagen de fondo.",
+        )
         self._disp = None  # (ox, oy, dw, dh): rectángulo donde se dibuja la imagen
         self._sel_layer: Optional[int] = None  # capa seleccionada en la vista previa (None = fondo si _sel_bg)
         self._sel_bg = False
@@ -1240,6 +1248,33 @@ class App(tk.Tk):
         if ans:
             return self._save()
         return True
+
+    def _new_from_template(self):
+        """Abre el asistente de plantillas; al crear, sustituye el proyecto actual (preguntando si hay cambios)."""
+        from .template_dialog import TemplateDialog
+
+        if not self._confirm_discard():
+            return None
+
+        def created(project: ProjectConfig):
+            if self._playing:
+                self._stop_play()
+            self.project = project
+            self.project_path = None
+            self.dirty = True  # proyecto nuevo sin guardar: el título lo indica y el autoguardado lo protege
+            self._reset_history()
+            autosave.clear()
+            self._refresh_all()
+            self._set_status(f"Proyecto creado desde la plantilla: {project.name}. Guárdalo con Ctrl+S.")
+
+        return TemplateDialog(self, created, audio=self.audio_var.get().strip(), output="")
+
+    def _maybe_welcome(self):
+        """La primera vez que se abre la app (sin proyecto ni autoguardado), ofrece crear el video con una plantilla."""
+        if self.project.audio.file or autosave.pending() is not None or load_settings().get("welcome_done"):
+            return
+        save_settings(welcome_done=True)
+        self._new_from_template()
 
     def _new_from_preset(self):
         if not self._confirm_discard():

@@ -501,3 +501,30 @@ def test_gui_shows_update_notice(app, monkeypatch):
     assert "9.9.9" in app.update_btn.cget("text")
     app.update_btn.invoke()
     assert opened == [info["url"]]
+
+
+def test_gui_new_from_template_dialog(app, tmp_path, monkeypatch):
+    import shutil
+
+    from PIL import Image
+
+    song = tmp_path / "Artista X - Tema Y.wav"
+    shutil.copy(app.project.audio.file, song)
+    logo = tmp_path / "logo.png"
+    Image.new("RGB", (64, 64), (200, 30, 30)).save(logo)
+    app.dirty = False
+    dlg = app._new_from_template()
+    app.update()
+    dlg.audio_var.set(str(song))
+    dlg._audio_changed()
+    assert dlg.artist_var.get() == "Artista X" and dlg.title_var.get() == "Tema Y"
+    dlg.style_var.set("monstercat")
+    dlg._style_changed()
+    assert dlg.logo_label.cget("text") == "Portada"
+    dlg.logo_var.set(str(logo))
+    dlg._create()
+    app.update()
+    assert app.project.name == "Artista X - Tema Y"
+    assert any(layer.type == "image" and layer.file == str(logo) for layer in app.project.layers)
+    assert app.dirty and app.project_path is None and not app._undo
+    assert app.output_var.get().endswith("Tema Y_monstercat.mp4")

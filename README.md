@@ -96,6 +96,18 @@ musicviz gui                 # o: musicviz-gui, o: python -m musicviz.gui
 musicviz gui mi_video.yaml   # abrir un proyecto existente
 ```
 
+**La forma más rápida de empezar: plantillas.** *Archivo → Nuevo desde plantilla* (Ctrl+T, y se abre solo la
+primera vez) pide la canción, el logo del artista, una imagen de fondo y el artista y título, que se rellenan solos si
+el archivo se llama «Artista - Título.mp3». Elige el estilo y el video queda listo para renderizar:
+
+- **Trap Nation**: el logo recortado en círculo dentro del espectro circular, latiendo con él; partículas que estallan
+  con el bombo; el fondo difuminado y oscurecido, con zoom y vibración al ritmo.
+- **NCS**: anillo de espectro neón con el logo en el centro, partículas que suben, forma de onda abajo y el nombre arriba.
+- **Monstercat**: barras de lado a lado, la portada cuadrada debajo a la izquierda con el título y el artista al lado.
+
+Con la casilla de colores marcada, el espectro y las partículas toman los colores más vivos del logo (o del fondo si
+no hay logo). Después puedes retocarlo todo como cualquier otro proyecto.
+
 ![Interfaz gráfica](docs/gui.png)
 
 - **Arriba**: archivo de audio, video de salida y preset base (*Aplicar preset* reemplaza capas y efectos).
@@ -143,6 +155,8 @@ musicviz gui mi_video.yaml   # abrir un proyecto existente
 ```powershell
 # 1) Crear un proyecto a partir de un preset
 musicviz init mi_video.yaml --audio "C:\Musica\mi_cancion.mp3" --preset trap_nation
+#    ...o desde una plantilla con tu logo y tu fondo (trap_nation, ncs o monstercat)
+musicviz init mi_video.yaml --audio "C:\Musica\Artista - Tema.mp3" --preset trap_nation --logo logo.png --fondo fondo.jpg
 
 # 2) Ver un frame para ajustar el diseño (rápido)
 musicviz snapshot mi_video.yaml --time 45 --output prueba.png
