@@ -14,17 +14,33 @@ el render usa varios núcleos de CPU en paralelo y la codificación del video se
 
 ## 1. Instalación (Windows 11)
 
-### Opción ejecutable (sin instalar Python)
+### Opción instalador (recomendada, sin instalar Python)
 
-En la pestaña **Actions** del repositorio (o en **Releases** cuando haya una versión etiquetada) está el ZIP
-`musicviz-<versión>-windows-x64.zip`, generado automáticamente en cada cambio de `main`. Descomprímelo donde
-quieras y haz doble clic en `musicviz-gui.exe`. Incluye Python, todas las librerías y un ffmpeg compilado a medida con
-sólo lo que usa la app (carpeta `bin`, unos 15 MB en vez de los 80 MB del ffmpeg completo),
-así que no hay nada más que instalar. `musicviz.exe` es la versión de línea de comandos (`musicviz.exe check`,
-`musicviz.exe render proyecto.yaml`...). Pesa unos 55 MB comprimido. El ejecutable renderiza con la GPU (cualquier
-tarjeta con OpenGL 3.3, incluidas las integradas); el backend por CPU (OpenCV) sólo está en la instalación con `pip`.
+En **Releases** descarga `musicviz-<versión>-windows-x64-setup.exe` y ábrelo. Se instala para tu usuario sin
+pedir permisos de administrador, crea el acceso en el menú Inicio (y en el escritorio si lo marcas), añade musicviz
+a «Abrir con» para los proyectos `.yaml` y aparece en *Configuración → Aplicaciones* para desinstalarlo. Para
+actualizar, instala la versión nueva encima: conserva tus proyectos y preferencias.
 
-Para crear el ejecutable tú mismo: `build_exe.bat` (o `python packaging/build.py --ffmpeg --zip`).
+Windows puede mostrar «Windows protegió su PC» porque el instalador no está firmado con un certificado de pago:
+pulsa *Más información → Ejecutar de todas formas*.
+
+Al arrancar, la app comprueba como mucho una vez al día si hay una versión nueva y, si la hay, muestra el botón
+**⬆ Versión X disponible** abajo, que abre la página de descarga. Sólo hace una consulta anónima a GitHub; se
+desactiva en *Ayuda → Avisar al arrancar si hay una versión nueva* (y *Ayuda → Buscar actualizaciones…* lo
+comprueba a mano).
+
+### Opción ZIP portátil (sin instalar nada)
+
+En **Releases** (o en la pestaña **Actions**, generado en cada cambio de `main`) está también
+`musicviz-<versión>-windows-x64.zip`. Descomprímelo donde quieras y haz doble clic en `musicviz-gui.exe`.
+Incluye Python, todas las librerías y un ffmpeg compilado a medida con sólo lo que usa la app (carpeta `bin`, unos
+15 MB en vez de los 80 MB del ffmpeg completo), así que no hay nada más que instalar. `musicviz.exe` es la versión
+de línea de comandos (`musicviz.exe check`, `musicviz.exe render proyecto.yaml`...). Pesa unos 55 MB comprimido.
+El ejecutable renderiza con la GPU (cualquier tarjeta con OpenGL 3.3, incluidas las integradas); el backend por
+CPU (OpenCV) sólo está en la instalación con `pip`.
+
+Para crear el ejecutable tú mismo: `build_exe.bat` (o `python packaging/build.py --ffmpeg --zip`). El instalador
+se genera después con [Inno Setup 6](https://jrsoftware.org/isinfo.php): `ISCC packaging\installer.iss`.
 
 ### Opción rápida (con Python, sin escribir comandos)
 

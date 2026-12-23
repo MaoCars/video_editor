@@ -483,3 +483,21 @@ def test_gui_form_rows_have_tooltips(app):
     finally:
         tt.Tooltip.__init__ = orig
     assert len(created) > 30 and all(created)
+
+
+def test_gui_shows_update_notice(app, monkeypatch):
+    import webbrowser
+
+    from musicviz import update
+
+    monkeypatch.delenv("MUSICVIZ_NO_UPDATE_CHECK", raising=False)
+    info = {"version": "9.9.9", "url": "https://example.invalid/releases/v9.9.9", "name": "musicviz 9.9.9"}
+    monkeypatch.setattr(update, "check_for_update", lambda force=False: (info, True))
+    opened = []
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url))
+    assert not app.update_btn.winfo_ismapped()
+    app._check_updates()
+    assert _pump(app, lambda: app.update_btn.winfo_ismapped(), timeout=10)
+    assert "9.9.9" in app.update_btn.cget("text")
+    app.update_btn.invoke()
+    assert opened == [info["url"]]

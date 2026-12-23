@@ -45,3 +45,9 @@ def audio_cfg(tmp_path_factory, waveform):
 @pytest.fixture(scope="session")
 def features(audio_cfg, waveform):
     return analyze(audio_cfg, fps=30.0, waveform=waveform, sr=SR)
+
+
+@pytest.fixture(autouse=True)
+def _no_update_check(monkeypatch):
+    """Las pruebas nunca consultan GitHub: la que prueba el aviso de versión lo reactiva y simula la respuesta."""
+    monkeypatch.setenv("MUSICVIZ_NO_UPDATE_CHECK", "1")

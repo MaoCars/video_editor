@@ -29,6 +29,7 @@ from .fields import FieldSpec, apply_value, field_specs, format_value, replace_s
 from .help import field_help, slider_range
 from .tooltip import add_tooltip
 from .recent import add_recent, clear_recent, load_recent, remove_recent
+from .settings import load_settings, save_settings
 from .renderer import RenderService
 from .hittest import ROTATION_FIELD, SIZE_FIELD, hit_layer, layer_polygon
 from .timeline import Timeline
@@ -468,6 +469,7 @@ class App(tk.Tk):
         else:
             self._refresh_all()
         self.after(300, self._offer_recovery)
+        self.after(2000, self._check_updates)
 
     # ------------------------------------------------------------------ construcción UI
     def _build_menu(self):
@@ -499,6 +501,11 @@ class App(tk.Tk):
         h = tk.Menu(menubar, tearoff=0)
         h.add_command(label="Atajos de teclado", command=self._show_shortcuts, accelerator="F1")
         h.add_command(label="Comprobar entorno (ffmpeg / NVENC)", command=self._check_env)
+        h.add_separator()
+        h.add_command(label="Buscar actualizaciones…", command=lambda: self._check_updates(manual=True))
+        self.update_check_var = tk.BooleanVar(value=bool(load_settings().get("check_updates", True)))
+        h.add_checkbutton(label="Avisar al arrancar si hay una versión nueva", variable=self.update_check_var,
+                          command=lambda: save_settings(check_updates=bool(self.update_check_var.get())))
         h.add_command(label="Acerca de", command=lambda: messagebox.showinfo("musicviz", "musicviz — generador de videos music visualizer.\nEdita el proyecto a la izquierda, mira la vista previa a la derecha y pulsa Renderizar."))
         menubar.add_cascade(label="Ayuda", menu=h)
         self.config(menu=menubar)
@@ -684,6 +691,8 @@ class App(tk.Tk):
         self.render_btn.pack(side="left")
         self.cancel_btn = ttk.Button(bottom, text="✖ Cancelar", command=self._cancel_render, state="disabled")
         self.cancel_btn.pack(side="left", padx=(4, 0))
+        self.update_btn = ttk.Button(bottom, text="", command=self._open_update_page)  # se muestra si hay versión nueva
+        self._update_info: Optional[dict] = None
         self.open_btn = ttk.Button(bottom, text="📂 Abrir carpeta", command=self._open_last_output, state="disabled")
         self.open_btn.pack(side="left", padx=(4, 0))
         ttk.Label(bottom, text="Desde (s):").pack(side="left", padx=(16, 2))
@@ -1881,6 +1890,8 @@ class App(tk.Tk):
                 elif kind == "play_end":
                     if self._playing:
                         self._stop_play()
+                elif kind == "update":
+                    self._on_update_result(*payload)
                 elif kind == "player_started":
                     self._player_proc = payload
                     self.window_btn.configure(text="■ Cerrar ventana", state="normal")
@@ -1934,6 +1945,43 @@ class App(tk.Tk):
             self.after(300, lambda: self.attributes("-topmost", False))
         except tk.TclError:
             pass
+
+    # ------------------------------------------------------------------ actualizaciones
+    def _check_updates(self, manual: bool = False):
+        """Consulta en segundo plano si hay un release más nuevo (al arrancar, como mucho una vez al día)."""
+        from .. import update
+
+        if not manual and update.disabled_by_env():
+            return
+
+        def work():
+            info, ok = update.check_for_update(force=manual)
+            self._queue.put(("update", (info, ok, manual)))
+
+        threading.Thread(target=work, name="musicviz-update", daemon=True).start()
+
+    def _on_update_result(self, info: Optional[dict], ok: bool, manual: bool):
+        from .. import __version__
+
+        if info:
+            self._update_info = info
+            self.update_btn.configure(text=f"⬆ Versión {info['version']} disponible")
+            if not self.update_btn.winfo_ismapped():
+                self.update_btn.pack(side="left", padx=(8, 0), before=self.progress)
+            if manual and messagebox.askyesno("Versión nueva", f"Hay una versión nueva: {info['version']} (tienes la {__version__}).\n\n¿Abrir la página de descarga?", parent=self):
+                self._open_update_page()
+        elif manual:
+            if ok:
+                messagebox.showinfo("Actualizaciones", f"Tienes la última versión ({__version__}).", parent=self)
+            else:
+                messagebox.showwarning("Actualizaciones", "No se pudo comprobar (¿sin conexión a internet?).", parent=self)
+
+    def _open_update_page(self):
+        import webbrowser
+
+        from ..update import RELEASES_PAGE
+
+        webbrowser.open((self._update_info or {}).get("url") or RELEASES_PAGE)
 
     def _open_last_output(self):
         if self._last_output is None:
