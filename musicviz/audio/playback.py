@@ -5,7 +5,8 @@ from typing import Optional
 
 
 def load_sounddevice():
-    """Devuelve el módulo sounddevice, o lanza ImportError/OSError si no está o falta la librería PortAudio."""
+    """Devuelve el módulo sounddevice. Lanza ImportError si no está instalado, OSError si falta la librería
+    PortAudio, o sounddevice.PortAudioError si PortAudio no puede arrancar (p. ej. sin servidor de sonido)."""
     import sounddevice as sd  # noqa: PLC0415 - import diferido: carga una DLL/so al importarse
 
     return sd
@@ -19,6 +20,8 @@ def audio_status() -> tuple[bool, str]:
         return False, "sounddevice no instalado (pip install sounddevice)"
     except OSError as exc:  # sounddevice instalado pero sin la librería PortAudio
         return False, f"falta la librería de audio PortAudio: {exc}"
+    except Exception as exc:  # noqa: BLE001 - PortAudioError al importar: el sistema de sonido no arranca
+        return False, f"el sistema de sonido no arranca: {' '.join(str(exc).split())}"
     try:
         dev = sd.query_devices(kind="output")
         return True, f"sounddevice {sd.__version__} · salida: {dev['name']}"
@@ -32,6 +35,8 @@ def describe_error(exc: BaseException) -> str:
         return "Reproduciendo sin audio: falta el módulo sounddevice (pip install sounddevice)"
     if isinstance(exc, OSError) and "portaudio" in str(exc).lower():
         return "Reproduciendo sin audio: falta la librería de audio PortAudio"
+    if "initializing portaudio" in str(exc).lower():
+        return "Reproduciendo sin audio: el sistema de sonido no arranca"
     return f"Reproduciendo sin audio: no se pudo abrir la salida de sonido ({exc})"
 
 
