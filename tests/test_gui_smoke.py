@@ -528,3 +528,100 @@ def test_gui_new_from_template_dialog(app, tmp_path, monkeypatch):
     assert any(layer.type == "image" and layer.file == str(logo) for layer in app.project.layers)
     assert app.dirty and app.project_path is None and not app._undo
     assert app.output_var.get().endswith("Tema Y_monstercat.mp4")
+
+
+def test_gui_drag_and_drop(app, tmp_path, monkeypatch):
+    import shutil
+
+    from PIL import Image
+
+    from musicviz.gui.batch_dialog import BatchDialog
+
+    assert app._dnd, "tkdnd debería estar disponible (tkinterdnd2)"
+    song = tmp_path / "Otro - Tema.wav"
+    shutil.copy(app.project.audio.file, song)
+    app._on_drop([str(song)])
+    assert app.audio_var.get() == str(song) and app.project.audio.file == str(song)
+    clip = tmp_path / "fondo.mp4"
+    clip.write_bytes(b"")  # sólo importa la extensión: se asigna como video de fondo
+    app._on_drop([str(clip)])
+    assert app.project.background.type == "video" and app.project.background.video == str(clip)
+    img = tmp_path / "logo.png"
+    Image.new("RGB", (32, 32), (10, 200, 10)).save(img)
+    menu = app._ask_image_use(str(img), 0, 0)
+    assert menu.index("end") == 1  # «fondo» y «añadir como imagen»
+    menu.invoke(1)
+    assert app.project.layers[-1].type == "image" and app.project.layers[-1].file == str(img)
+    menu.invoke(0)
+    assert app.project.background.type == "image" and app.project.background.image == str(img)
+    # varias canciones abren el render por lotes con ellas
+    second = tmp_path / "Más - Música.wav"
+    shutil.copy(app.project.audio.file, second)
+    app._on_drop([str(song), str(second)])
+    app.update()
+    dialogs = [w for w in app.winfo_children() if isinstance(w, BatchDialog)]
+    assert dialogs and list(dialogs[-1].songs.get(0, "end")) == [str(song), str(second)]
+    dialogs[-1].destroy()
+    # un proyecto .yaml se abre
+    proj = tmp_path / "otro.yaml"
+    app.project.save(proj)
+    app.dirty = False
+    app._on_drop([str(proj)])
+    assert app.project_path == proj
+
+
+def test_gui_batch_render(app, tmp_path, monkeypatch):
+    import shutil
+    from pathlib import Path
+
+    from tkinter import messagebox
+
+    from musicviz.batch import plan_from_template
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg no disponible")
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: False)
+    songs = []
+    for name in ("A - Uno.wav", "B - Dos.wav"):
+        shutil.copy(app.project.audio.file, tmp_path / name)
+        songs.append(str(tmp_path / name))
+    jobs = plan_from_template(songs, "monstercat", out_dir=str(tmp_path / "lote"))
+    for j in jobs:
+        j.project.output.fps, j.project.audio.duration = 15, 1.0
+    statuses = []
+    orig = app._set_status
+    monkeypatch.setattr(app, "_set_status", lambda t: (statuses.append(t), orig(t)))
+    app._start_batch(jobs, 0.1)
+    assert app._rendering
+    assert _pump(app, lambda: not app._rendering, timeout=180)
+    assert all(Path(j.output).is_file() for j in jobs)
+    assert any(s.startswith("Video 2/2") for s in statuses) and "2 videos listos" in app.status_var.get()
+
+
+def test_gui_remembers_window_size(audio_cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("MUSICVIZ_CONFIG_DIR", str(tmp_path / "cfg"))
+    from musicviz.gui.app import App
+    from musicviz.gui.settings import load_settings, save_settings
+    from musicviz.presets import load_preset
+
+    project = load_preset("minimal", audio_cfg.file, str(tmp_path / "o.mp4"))
+    path = tmp_path / "p.yaml"
+    project.save(path)
+    save_settings(welcome_done=True)
+    try:
+        app = App(str(path))
+    except tk.TclError as exc:
+        pytest.skip(f"sin pantalla disponible: {exc}")
+    app.geometry("1150x760+20+30")
+    app.update()
+    app._save_window()
+    app.dirty = False
+    app.destroy()
+    assert load_settings()["window_geometry"].startswith("1150x760")
+    app2 = App(str(path))
+    try:
+        app2.update()
+        assert app2.winfo_width() == 1150 and app2.winfo_height() == 760
+    finally:
+        app2.dirty = False
+        app2.destroy()

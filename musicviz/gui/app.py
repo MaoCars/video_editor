@@ -454,6 +454,7 @@ class App(tk.Tk):
         self._autosave_after: Optional[str] = None
         self._settle_after: Optional[str] = None
         self._gesture = False  # arrastrando un deslizador: los cambios cuentan como un solo paso de deshacer
+        self._batch_prefix = ""  # «Video 2/5 · canción · » mientras se renderiza un lote
         self._gesture_hooks = (self._gesture_start, self._gesture_end)
         self._loop_a: Optional[float] = None  # bucle A-B de reproducción
         self._loop_b: Optional[float] = None
@@ -462,6 +463,10 @@ class App(tk.Tk):
 
         self._build_menu()
         self._build_ui()
+        from .dnd import enable_file_drop
+
+        self._dnd = enable_file_drop(self, [self._top_frame, self._paned, self._bottom_frame], self._on_drop)
+        self._restore_window()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(60, self._poll_queue)
         if project_path:
@@ -500,6 +505,7 @@ class App(tk.Tk):
         r.add_command(label="Ventana OpenGL a resolución completa", command=self._toggle_player, accelerator="Ctrl+G")
         r.add_separator()
         r.add_command(label="Renderizar video", command=self._start_render, accelerator="Ctrl+R")
+        r.add_command(label="Renderizar por lotes (varias canciones)…", command=self._open_batch, accelerator="Ctrl+B")
         menubar.add_cascade(label="Reproducción", menu=r)
         h = tk.Menu(menubar, tearoff=0)
         h.add_command(label="Atajos de teclado", command=self._show_shortcuts, accelerator="F1")
@@ -520,6 +526,7 @@ class App(tk.Tk):
         self.bind_all("<Control-Shift-Z>", self._redo_cmd)
         self.bind_all("<Control-Shift-S>", lambda e: self._save_as())
         self.bind_all("<Control-t>", lambda e: self._shortcut(e, self._new_from_template, in_text=True))
+        self.bind_all("<Control-b>", lambda e: self._shortcut(e, self._open_batch, in_text=True))
         self.bind_all("<space>", lambda e: self._shortcut(e, self._toggle_play))
         self.bind_all("<Home>", lambda e: self._shortcut(e, lambda: self._tl_seek(0.0)))
         self.bind_all("<Control-d>", lambda e: self._shortcut(e, self._dup_current))
@@ -553,6 +560,7 @@ class App(tk.Tk):
         ("Espacio", "Reproducir / detener"),
         ("Inicio", "Volver al principio de la canción"),
         ("Ctrl+R", "Renderizar el video"),
+        ("Ctrl+B", "Renderizar por lotes: un video por canción con el mismo diseño"),
         ("Ctrl+G", "Abrir o cerrar la ventana OpenGL a resolución completa"),
         ("Ctrl+D", "Duplicar la capa, efecto o sección seleccionada"),
         ("Ctrl+Z / Ctrl+Y", "Deshacer / rehacer"),
@@ -593,6 +601,7 @@ class App(tk.Tk):
     def _build_ui(self):
         top = ttk.Frame(self, padding=(8, 6))
         top.pack(fill="x")
+        self._top_frame = top
         ttk.Label(top, text="Audio:").grid(row=0, column=0, sticky="w")
         self.audio_var = tk.StringVar()
         ttk.Entry(top, textvariable=self.audio_var, width=60).grid(row=0, column=1, sticky="ew", padx=4)
@@ -612,6 +621,7 @@ class App(tk.Tk):
 
         paned = ttk.Panedwindow(self, orient="horizontal")
         paned.pack(fill="both", expand=True, padx=8, pady=(0, 4))
+        self._paned = paned
 
         left = ttk.Frame(paned)
         paned.add(left, weight=0)
@@ -694,6 +704,7 @@ class App(tk.Tk):
         self.timeline.pack(fill="x", pady=(2, 0))
 
         bottom = ttk.Frame(self, padding=(8, 4))
+        self._bottom_frame = bottom
         bottom.pack(fill="x")
         self.render_btn = ttk.Button(bottom, text="🎬 Renderizar video", style="Accent.TButton", command=self._start_render)
         self.render_btn.pack(side="left")
@@ -1880,6 +1891,65 @@ class App(tk.Tk):
         project = self.project.model_copy(deep=True)
         threading.Thread(target=self._render_worker, args=(project, start, duration, scale), daemon=True).start()
 
+    # ------------------------------------------------------------------ render por lotes
+    def _open_batch(self, songs: Optional[list[str]] = None):
+        from .batch_dialog import BatchDialog
+
+        if self._rendering:
+            self._set_status("Ya hay un render en curso: espera a que termine o cancélalo")
+            return None
+        return BatchDialog(self, self.project.model_copy(deep=True), self._start_batch, songs=songs)
+
+    def _start_batch(self, jobs, scale: float):
+        if self._rendering or not jobs:
+            return
+        if self._playing:
+            self._stop_play()
+        self._rendering = True
+        self._cancel_event.clear()
+        self.render_btn.configure(state="disabled", text=f"Lote de {len(jobs)}…")
+        self.cancel_btn.configure(state="normal")
+        self.progress.configure(value=0, maximum=100)
+        threading.Thread(target=self._batch_worker, args=(jobs, scale), name="musicviz-batch", daemon=True).start()
+
+    def _batch_worker(self, jobs, scale: float):
+        from ..batch import run_batch
+
+        t0 = [time.perf_counter()]
+        n = len(jobs)
+
+        def started(i, job):
+            t0[0] = time.perf_counter()
+            self._queue.put(("batch_item", (i, n, job.label)))
+
+        try:
+            summary = run_batch(
+                jobs, scale=scale, cancel=self._cancel_event, on_start=started,
+                progress=lambda i, d, t: self._queue.put(("progress", (d, t, time.perf_counter() - t0[0]))),
+            )
+            self._queue.put(("batch_done", summary))
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self._queue.put(("render_error", str(exc)))
+
+    def _batch_finished(self, summary):
+        self._render_finished()
+        self._batch_prefix = ""
+        done, failed = summary.done, summary.failed
+        if done:
+            self._last_output = Path(done[-1].job.output)
+            self.open_btn.configure(state="normal")
+        head = "Lote cancelado" if summary.cancelled else "Lote terminado"
+        self._set_status(f"{head}: {len(done)} videos listos" + (f", {len(failed)} con error" if failed else ""))
+        self._notify_done()
+        lines = [f"{head}: {len(done)} de {len(summary.results) + (1 if summary.cancelled else 0)} videos listos."]
+        lines += [f"✓ {r.job.output}" for r in done[:8]] + ([f"… y {len(done) - 8} más"] if len(done) > 8 else [])
+        lines += [f"✗ {r.job.label}: {r.error[:200]}" for r in failed]
+        if done and messagebox.askyesno(head, "\n".join(lines) + "\n\n¿Abrir la carpeta?", parent=self):
+            _open_folder(self._last_output.parent)
+        elif not done:
+            messagebox.showwarning(head, "\n".join(lines), parent=self)
+
     def _cancel_render(self):
         if self._rendering and messagebox.askyesno("Cancelar render", "¿Cancelar el render en curso? Se borrará el archivo parcial.", parent=self):
             self._cancel_event.set()
@@ -1956,11 +2026,19 @@ class App(tk.Tk):
                 elif kind == "progress":
                     done, total, elapsed = payload
                     self.progress.configure(maximum=total, value=done)
-                    self._set_status(f"Renderizando… {done}/{total} frames ({100 * done / max(total, 1):.0f}%){_eta_text(done, total, elapsed, self.project.output.fps)}")
+                    self._set_status(f"{self._batch_prefix}Renderizando… {done}/{total} frames ({100 * done / max(total, 1):.0f}%){_eta_text(done, total, elapsed, self.project.output.fps)}")
+                elif kind == "batch_item":
+                    i, n, label = payload
+                    self._batch_prefix = f"Video {i + 1}/{n} · {label[:40]} · "
+                    self.progress.configure(value=0)
+                    self._set_status(f"{self._batch_prefix}analizando el audio…")
+                elif kind == "batch_done":
+                    self._batch_finished(payload)
                 elif kind == "render_cancelled":
                     self._render_finished()
                     self.progress.configure(value=0)
                     self._set_status("Render cancelado (archivo parcial eliminado)")
+                    self._batch_prefix = ""
                 elif kind == "render_done":
                     self._render_finished()
                     self.progress.configure(value=self.progress["maximum"])
@@ -2061,6 +2139,103 @@ class App(tk.Tk):
         lines.append(f"Audio de la vista previa: {audio_status()[1]}")
         messagebox.showinfo("Entorno", "\n".join(lines), parent=self)
 
+    # ------------------------------------------------------------------ arrastrar y soltar
+    def _on_drop(self, paths: list[str], x_root: int = 0, y_root: int = 0):
+        """Archivos soltados sobre la ventana: proyecto, canción(es), imagen o video."""
+        from .dnd import classify
+
+        kinds = classify(paths)
+        if kinds["project"]:
+            if self._confirm_discard():
+                self._open_project(Path(kinds["project"][0]))
+            return
+        if len(kinds["audio"]) > 1:
+            self._open_batch(songs=kinds["audio"])
+            return
+        if kinds["audio"]:
+            self.audio_var.set(kinds["audio"][0])
+            self._set_status(f"Canción: {Path(kinds['audio'][0]).name}")
+        if kinds["video"]:
+            self._set_background_media("video", kinds["video"][0])
+        if kinds["image"]:
+            self._ask_image_use(kinds["image"][0], x_root, y_root)
+        if kinds["other"] and not (kinds["audio"] or kinds["video"] or kinds["image"]):
+            self._set_status(f"No sé qué hacer con {Path(kinds['other'][0]).name}: suelta canciones, imágenes, videos o proyectos .yaml")
+
+    def _preview_rel(self, x_root: int, y_root: int):
+        """Posición relativa (0..1) en el video del punto de pantalla, o None si no cae sobre la vista previa."""
+        if self._disp is None:
+            return None
+        ox, oy, dw, dh = self._disp
+        x = (x_root - self.preview.winfo_rootx() - ox) / max(dw, 1)
+        y = (y_root - self.preview.winfo_rooty() - oy) / max(dh, 1)
+        return (round(x, 3), round(y, 3)) if 0 <= x <= 1 and 0 <= y <= 1 else None
+
+    def _ask_image_use(self, path: str, x_root: int, y_root: int):
+        menu = tk.Menu(self, tearoff=0)
+        rel = self._preview_rel(x_root, y_root)
+        menu.add_command(label="Usar como imagen de fondo", command=lambda: self._set_background_media("image", path))
+        menu.add_command(label="Añadir como imagen (logo, portada…)" + (" aquí" if rel else ""), command=lambda: self._add_image_layer(path, rel))
+        try:
+            menu.tk_popup(x_root or self.winfo_pointerx(), y_root or self.winfo_pointery())
+        finally:
+            menu.grab_release()
+        return menu
+
+    def _set_background_media(self, kind: str, path: str):
+        field = "video" if kind == "video" else "image"
+        self.project.background = self.project.background.model_copy(update={"type": kind, field: path})
+        self._build_project_tab()
+        self._changed()
+        self._set_status(f"Fondo: {Path(path).name}")
+
+    def _add_image_layer(self, path: str, rel=None):
+        from ..config import ImageLayer
+
+        layer = ImageLayer(type="image", file=path, size=0.3, position=rel or (0.5, 0.5), name=Path(path).stem[:24])
+        self.project.layers.append(layer)
+        self.nb.select(1)
+        self._refresh_list("layers", select=len(self.project.layers) - 1)
+        self._changed()
+        self._set_status(f"Imagen añadida: {Path(path).name}. Ajusta su tamaño con la rueda en la vista previa.")
+
+    # ------------------------------------------------------------------ ventana
+    def _restore_window(self):
+        """Recupera el tamaño, la posición y el maximizado de la última sesión (si cabe en la pantalla actual)."""
+        import re
+
+        st = load_settings()
+        geo = st.get("window_geometry")
+        m = re.fullmatch(r"(\d+)x(\d+)([+-]-?\d+)([+-]-?\d+)", str(geo or ""))
+        if m:
+            w, h, x, y = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
+            sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+            w, h = min(w, sw), min(h, sh)
+            x, y = min(max(x, 0), max(sw - w, 0)), min(max(y, 0), max(sh - h, 0))
+            if w >= 600 and h >= 400:
+                self.geometry(f"{w}x{h}+{x}+{y}")
+        if st.get("window_zoomed"):
+            try:
+                if sys.platform.startswith("win") or sys.platform == "darwin":
+                    self.state("zoomed")
+                else:
+                    self.attributes("-zoomed", True)
+            except tk.TclError:
+                pass
+
+    def _save_window(self):
+        try:
+            if sys.platform.startswith("win") or sys.platform == "darwin":
+                zoomed = self.state() == "zoomed"
+            else:
+                zoomed = bool(self.attributes("-zoomed"))
+        except tk.TclError:
+            zoomed = False
+        changes = {"window_zoomed": zoomed}
+        if not zoomed:  # maximizada, la geometría es la de la pantalla: se conserva la de la ventana normal
+            changes["window_geometry"] = self.geometry()
+        save_settings(**changes)
+
     def _on_close(self):
         if self._rendering:
             if not messagebox.askyesno("Render en curso", "Hay un render en curso. ¿Cancelarlo y salir?", parent=self):
@@ -2068,6 +2243,7 @@ class App(tk.Tk):
             self._cancel_event.set()
         if not self._confirm_discard():
             return
+        self._save_window()
         self._stop_play()
         self._close_player()
         autosave.clear()

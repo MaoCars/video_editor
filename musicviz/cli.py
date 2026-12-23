@@ -163,6 +163,69 @@ def render(
 
 
 @app.command()
+def batch(
+    songs: list[str] = typer.Argument(..., help="Canciones a renderizar (una o varias; admite comodines como *.mp3)."),
+    template: Optional[str] = typer.Option(None, "--template", "--plantilla", "-t", help="Plantilla: trap_nation, ncs o monstercat."),
+    project: Optional[Path] = typer.Option(None, "--project", "--proyecto", "-p", help="O usar el diseño de este proyecto YAML."),
+    logo: Optional[Path] = typer.Option(None, "--logo", help="Plantilla: logo o portada para todos los videos."),
+    background: Optional[Path] = typer.Option(None, "--background", "--fondo", help="Plantilla: imagen de fondo para todos."),
+    match_colors: bool = typer.Option(True, "--match-colors/--no-match-colors", help="Plantilla: colores a partir del logo."),
+    out_dir: Optional[Path] = typer.Option(None, "--out", "--salida", "-o", help="Carpeta de los videos (por defecto, la de cada canción)."),
+    scale: float = typer.Option(1.0, "--scale", "-s", min=0.05, max=2.0, help="Factor de resolución."),
+):
+    """Renderiza un video por canción con el mismo diseño (plantilla o proyecto). El artista y el título salen del
+    nombre de cada archivo («Artista - Título.mp3»)."""
+    from .batch import plan_from_project, plan_from_template, run_batch
+    from .templates import TEMPLATES
+
+    import glob
+
+    if (template is None) == (project is None):
+        console.print("[red]Indica --template (trap_nation, ncs, monstercat) o --project proyecto.yaml, uno de los dos.[/red]")
+        raise typer.Exit(1)
+    # En Windows ni cmd ni PowerShell expanden *.mp3 al llamar a un programa: se expande aquí
+    expanded: list[Path] = []
+    for s in songs:
+        matches = sorted(glob.glob(s)) if any(c in s for c in "*?[") and not Path(s).exists() else [s]
+        expanded += [Path(m) for m in matches] or [Path(s)]
+    songs = expanded
+    missing = [str(s) for s in songs if not s.is_file()]
+    if missing:
+        console.print(f"[red]No existen: {', '.join(missing)}[/red]")
+        raise typer.Exit(1)
+    if template is not None and template not in TEMPLATES:
+        console.print(f"[red]Plantilla desconocida: {template}. Disponibles: {', '.join(TEMPLATES)}[/red]")
+        raise typer.Exit(1)
+    folder = str(out_dir) if out_dir else None
+    if template is not None:
+        jobs = plan_from_template([str(s) for s in songs], template, logo=str(logo) if logo else None,
+                                  background=str(background) if background else None, match_colors=match_colors, out_dir=folder)
+    else:
+        jobs = plan_from_project([str(s) for s in songs], _load_project(project), out_dir=folder)
+    n = len(jobs)
+    with Progress(TextColumn("[bold blue]{task.description}"), BarColumn(), TextColumn("{task.completed}/{task.total} frames"),
+                  TimeElapsedColumn(), TimeRemainingColumn(), console=console) as bar:
+        task = bar.add_task("lote", total=1)
+
+        def started(i, job):
+            bar.update(task, description=f"{i + 1}/{n} {job.label[:40]}", completed=0, total=1)
+
+        def progressed(i, done, total):
+            bar.update(task, completed=done, total=total)
+
+        def finished(r):
+            if r.ok:
+                bar.console.print(f"[green]✓[/green] {r.job.output}  ({r.seconds:.0f} s)")
+            else:
+                bar.console.print(f"[red]✗ {r.job.label}: {r.error}[/red]")
+
+        summary = run_batch(jobs, scale=scale, on_start=started, progress=progressed, on_done=finished)
+    console.print(f"Lote terminado: {len(summary.done)} de {n} videos" + (f", {len(summary.failed)} con error" if summary.failed else ""))
+    if summary.failed:
+        raise typer.Exit(1)
+
+
+@app.command()
 def snapshot(
     project: Path = typer.Argument(..., help="Archivo YAML del proyecto."),
     time_s: float = typer.Option(30.0, "--time", "-t", help="Instante (segundos) a capturar."),

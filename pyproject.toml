@@ -20,6 +20,7 @@ dependencies = [
     "moderngl>=5.8",
     "glfw>=2.6",
     "sounddevice>=0.4",  # audio de la vista previa (incluye PortAudio en Windows/macOS)
+    "tkinterdnd2>=0.4",  # arrastrar y soltar archivos sobre la ventana
 ]
 
 [project.optional-dependencies]

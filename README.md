@@ -147,6 +147,15 @@ no hay logo). Después puedes retocarlo todo como cualquier otro proyecto.
 - **Renderizar video**: render completo o un fragmento (*Desde* / *Duración* / *Escala*) con barra de progreso,
   velocidad y tiempo restante; la ventana sigue usable mientras tanto y el botón *Cancelar* detiene el render y
   borra el archivo parcial. Al terminar suena un aviso, la ventana pasa al frente y *Abrir carpeta* lleva al video.
+- **Render por lotes** (*Reproducción → Renderizar por lotes*, Ctrl+B): elige varias canciones y una plantilla (con
+  el mismo logo y fondo) o el diseño del proyecto abierto, y la app genera un video por canción, uno tras otro. El
+  artista y el título salen del nombre de cada archivo; en el diseño propio, los textos con el artista y título de la
+  canción del proyecto (o los marcadores `{artista}` y `{titulo}`) cambian solos. Si una canción falla, sigue con las
+  demás y al final muestra un resumen.
+- **Arrastrar y soltar** sobre la ventana: una canción la pone como audio; varias abren el render por lotes; una
+  imagen pregunta si va de fondo o como imagen (logo, portada) en el punto donde la sueltas; un video pasa a ser el
+  fondo; un `.yaml` abre el proyecto.
+- La ventana recuerda su tamaño, su posición y si estaba maximizada.
 - *Archivo → Guardar* escribe el YAML, que también puedes editar a mano o usar con la línea de comandos.
   *Archivo → Recientes* recuerda los últimos 10 proyectos abiertos o guardados.
 
@@ -167,6 +176,9 @@ musicviz preview mi_video.yaml
 
 # 4) Render de prueba de 10 s a media resolución
 musicviz render mi_video.yaml --start 40 --duration 10 --scale 0.5 -o prueba.mp4
+
+# 5) Un video por canción con la misma plantilla (o --proyecto mi_video.yaml para usar tu diseño)
+musicviz batch C:\Musica\album\*.mp3 --plantilla trap_nation --logo logo.png --fondo fondo.jpg --salida C:\Videos
 
 # 5) Render final (1080p60 con NVENC)
 musicviz render mi_video.yaml
