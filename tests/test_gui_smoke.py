@@ -618,14 +618,20 @@ def test_gui_remembers_window_size(audio_cfg, tmp_path, monkeypatch):
         pytest.skip(f"sin pantalla disponible: {exc}")
     app.geometry("1150x760+20+30")
     app.update()
+    # el sistema puede ajustar el tamaño a la pantalla (en CI de Windows es pequeña): vale el que tenga de verdad
+    w, h = app.winfo_width(), app.winfo_height()
     app._save_window()
     app.dirty = False
     app.destroy()
-    assert load_settings()["window_geometry"].startswith("1150x760")
+    assert load_settings()["window_geometry"].startswith(f"{w}x{h}")
     app2 = App(str(path))
     try:
         app2.update()
-        assert app2.winfo_width() == 1150 and app2.winfo_height() == 760
+        # nunca más grande que la pantalla, ni más pequeña que el mínimo de la ventana
+        min_w, min_h = app2.minsize()
+        sw, sh = app2.winfo_screenwidth(), app2.winfo_screenheight()
+        want_w, want_h = max(min(w, sw), min_w), max(min(h, sh), min_h)
+        assert abs(app2.winfo_width() - want_w) <= 2 and abs(app2.winfo_height() - want_h) <= 2
     finally:
         app2.dirty = False
         app2.destroy()
