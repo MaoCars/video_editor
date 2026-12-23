@@ -1393,7 +1393,7 @@ class App(tk.Tk):
             return
         project = self.project.model_copy(deep=True)
         t = float(self.time_var.get())
-        scale = min(PREVIEW_SCALES[self.scale_var.get()], 0.3) if self._quick_preview else PREVIEW_SCALES[self.scale_var.get()]
+        scale = self._display_scale(min(PREVIEW_SCALES[self.scale_var.get()], 0.3) if self._quick_preview else PREVIEW_SCALES[self.scale_var.get()])
         self._preview_busy = True
 
         def job(svc: RenderService):
@@ -1434,6 +1434,14 @@ class App(tk.Tk):
         self._last_frame = img
         self._redraw_preview()
 
+    def _display_scale(self, quality: float) -> float:
+        """Escala de render de la vista previa: la de la calidad elegida, pero nunca mayor que el hueco donde se
+        muestra. Si el frame ya sale al tamaño de pantalla no hay que reescalarlo (y se dibujan menos píxeles)."""
+        cw = max(self.preview.winfo_width(), 320)
+        ch = max(self.preview.winfo_height(), 180)
+        fit = min(cw / max(self.project.output.width, 1), ch / max(self.project.output.height, 1))
+        return max(min(quality, fit), 0.05)
+
     def _redraw_preview(self):
         img = getattr(self, "_last_frame", None)
         if img is None:
@@ -1442,17 +1450,27 @@ class App(tk.Tk):
         ch = max(self.preview.winfo_height(), 180)
         h, w = img.shape[:2]
         k = min(cw / w, ch / h)
-        dw, dh = max(int(w * k), 1), max(int(h * k), 1)
+        if 0.97 <= k <= 1.03:
+            dw, dh = w, h  # ya viene al tamaño del hueco (ver _display_scale): sin reescalar
+        else:
+            dw, dh = max(int(w * k), 1), max(int(h * k), 1)
         pil = Image.fromarray(img)
         if (dw, dh) != (w, h):
             pil = pil.resize((dw, dh), Image.BILINEAR)
-        self._photo = ImageTk.PhotoImage(pil)
         ox, oy = (cw - dw) // 2, (ch - dh) // 2
         self._disp = (ox, oy, dw, dh)
-        self.preview.delete("img")
+        if self._photo is not None and getattr(self, "_photo_size", None) == (dw, dh) and self.preview.find_withtag("img"):
+            # mismo tamaño que el frame anterior: copiar los píxeles en la imagen existente (crear el elemento del
+            # lienzo en cada frame costaba ~8 ms y limitaba la reproducción)
+            self._photo.paste(pil)
+            self.preview.coords("img", ox, oy)
+        else:
+            self._photo = ImageTk.PhotoImage(pil)
+            self._photo_size = (dw, dh)
+            self.preview.delete("img")
+            self.preview.create_image(ox, oy, anchor="nw", image=self._photo, tags="img")
+            self.preview.tag_lower("img")
         self.preview.itemconfigure("hint", state="hidden")
-        self.preview.create_image(ox, oy, anchor="nw", image=self._photo, tags="img")
-        self.preview.tag_lower("img")
         self._draw_overlay()
 
     def _draw_overlay(self):
@@ -1677,7 +1695,7 @@ class App(tk.Tk):
         loop = self._loop_range()
         if loop is not None and not (loop[0] <= start < loop[1]):
             start = loop[0]
-        scale = min(PREVIEW_SCALES[self.scale_var.get()], 0.5)
+        scale = self._display_scale(min(PREVIEW_SCALES[self.scale_var.get()], 0.5))
         self.renderer.submit(lambda svc: self._play_job(svc, project, start, scale, loop), key="play")
 
     def _stop_play(self):

@@ -50,20 +50,17 @@ class Particles(Layer[ParticlesLayer]):
         self.burst_times = idx / features.fps
         m = cfg.burst
         nb = len(idx)
-        self.burst_p0 = np.zeros((nb, m, 2), np.float32)
-        self.burst_v = np.zeros((nb, m, 2), np.float32)
-        self.burst_size = np.zeros((nb, m), np.float32)
-        self.burst_color = np.zeros((nb, m), np.int64)
-        self.burst_life = np.zeros((nb, m), np.float32)
-        for b in range(nb):
-            p0 = self._emit_positions(rng, m)
-            d = self._directions(rng, m, p0, burst=True)
-            speed = cfg.burst_speed * s * rng.uniform(0.3, 1.2, m) * (0.5 + 0.5 * float(strength[idx[b]]))
-            self.burst_p0[b] = p0
-            self.burst_v[b] = d * speed[:, None]
-            self.burst_size[b] = np.clip(cfg.size + rng.normal(0, cfg.size_variance, m), 0.8, None) * s
-            self.burst_color[b] = rng.integers(0, 256, m)
-            self.burst_life[b] = cfg.lifetime * rng.uniform(0.5, 1.0, m)
+        # Todas las ráfagas de la canción de una vez (antes, un bucle por ráfaga: decenas de ms en cada edición)
+        n = nb * m
+        p0 = self._emit_positions(rng, n)
+        d = self._directions(rng, n, p0, burst=True)
+        k = np.repeat(0.5 + 0.5 * strength[idx].astype(np.float32), m)  # ráfagas más fuertes, más rápidas
+        speed = cfg.burst_speed * s * rng.uniform(0.3, 1.2, n) * k
+        self.burst_p0 = np.asarray(p0, np.float32).reshape(nb, m, 2)
+        self.burst_v = (d * speed[:, None]).astype(np.float32).reshape(nb, m, 2)
+        self.burst_size = (np.clip(cfg.size + rng.normal(0, cfg.size_variance, n), 0.8, None) * s).astype(np.float32).reshape(nb, m)
+        self.burst_color = rng.integers(0, 256, n).astype(np.int64).reshape(nb, m)
+        self.burst_life = (cfg.lifetime * rng.uniform(0.5, 1.0, n)).astype(np.float32).reshape(nb, m)
         self.gravity = cfg.gravity * s
 
     # ---------------------------------------------------------------- helpers

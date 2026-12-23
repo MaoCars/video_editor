@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import re
 import subprocess
+from typing import Optional
 
 import numpy as np
 
@@ -101,19 +102,42 @@ class VideoSource:
 
     MAX_SKIP = 8  # saltos hacia delante hasta este tamaño se leen de seguido; más lejos se busca
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, fit: Optional[tuple[int, int, str, tuple[float, float]]] = None):
+        """`fit` = (ancho, alto, modo, foco): ffmpeg entrega los frames ya encajados al lienzo (cover/contain/stretch,
+        como `fit_image`). Así un video 4K para un render 1080p no pasa por la tubería a 4K ni se reescala en Python."""
         self.path = path
         self.ffmpeg = _ffmpeg()
         info = probe_video(path)
-        self.width, self.height = info["width"], info["height"]
+        self.width, self.height = info["width"], info["height"]  # tamaño del video original
         self.fps = info["fps"]
         self.duration = info["duration"]
         self.n_frames = max(int(round(self.duration * self.fps)), 1)
-        self._frame_bytes = self.width * self.height * 3
+        self._filter, (self.out_width, self.out_height) = self._fit_filter(fit)
+        self._frame_bytes = self.out_width * self.out_height * 3
         self._proc: subprocess.Popen | None = None
         self._next_index = -1  # índice del próximo frame que entregará la tubería
         self._last_index = -1
         self._last_frame: np.ndarray | None = None
+
+    def _fit_filter(self, fit) -> tuple[str, tuple[int, int]]:
+        """Filtro de ffmpeg que reproduce la geometría de `fit_image` (mismos redondeos) y tamaño de salida."""
+        sw, sh = self.width, self.height
+        if not fit:
+            return f"scale={sw}:{sh}", (sw, sh)
+        W, H, mode, focus = int(fit[0]), int(fit[1]), fit[2], fit[3]
+        if mode == "stretch":
+            flags = "area" if W * H < sw * sh else "bicubic"
+            return f"scale={W}:{H}:flags={flags}", (W, H)
+        scale = max(W / sw, H / sh) if mode == "cover" else min(W / sw, H / sh)
+        nw, nh = max(int(round(sw * scale)), 1), max(int(round(sh * scale)), 1)
+        flags = "area" if scale < 1 else "bicubic"
+        if mode == "cover":
+            fx, fy = (min(max(float(v), 0.0), 1.0) for v in focus)
+            x, y = int(round((nw - W) * fx)), int(round((nh - H) * fy))
+            x, y = min(max(x, 0), max(nw - W, 0)), min(max(y, 0), max(nh - H, 0))
+            return f"scale={nw}:{nh}:flags={flags},crop={min(W, nw)}:{min(H, nh)}:{x}:{y},pad={W}:{H}:0:0:black", (W, H)
+        x0, y0 = int(round((W - nw) * 0.5)), int(round((H - nh) * 0.5))
+        return f"scale={nw}:{nh}:flags={flags},pad={W}:{H}:{max(x0, 0)}:{max(y0, 0)}:black", (W, H)
 
     # ------------------------------------------------------------ tubería ffmpeg
     def _start(self, index: int) -> None:
@@ -122,7 +146,7 @@ class VideoSource:
         cmd = [
             self.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-threads", "2",
             "-ss", f"{t:.6f}", "-i", self.path, "-map", "0:v:0", "-an", "-sn", "-dn",
-            "-vf", f"scale={self.width}:{self.height}", "-r", f"{self.fps:.6f}",
+            "-vf", self._filter, "-r", f"{self.fps:.6f}",
             "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
         ]
         self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, bufsize=0)
@@ -153,7 +177,7 @@ class VideoSource:
             got += len(chunk)
         self._next_index += 1
         data = b"".join(chunks) if len(chunks) > 1 else chunks[0]
-        return np.frombuffer(data, np.uint8).reshape(self.height, self.width, 3)
+        return np.frombuffer(data, np.uint8).reshape(self.out_height, self.out_width, 3)
 
     # ------------------------------------------------------------ API
     def frame_at(self, t: float, loop: bool) -> np.ndarray:
@@ -239,7 +263,7 @@ class Background:
         elif cfg.type == "video":
             if not cfg.video:
                 raise ValueError("background.type=video requiere background.video")
-            self.video = VideoSource(cfg.video)
+            self.video = VideoSource(cfg.video, fit=(w, h, cfg.image_fit, cfg.focus))
             self._lookahead = Lookahead(self._decode_video_frame)
             self._n_frames = ctx.n_frames
             base = np.zeros((h, w, 3), np.float32)
@@ -255,7 +279,10 @@ class Background:
         cfg = self.cfg
         t = cfg.video_start + (index / self.ctx.fps) * cfg.video_speed
         rgb = self.video.frame_at(t, cfg.video_loop)
-        fitted = fit_image(rgb, self.ctx.width, self.ctx.height, cfg.image_fit, cfg.focus)
+        if rgb.shape[:2] == (self.ctx.height, self.ctx.width):
+            fitted = rgb  # ffmpeg ya lo entregó encajado al lienzo
+        else:
+            fitted = fit_image(rgb, self.ctx.width, self.ctx.height, cfg.image_fit, cfg.focus)
         if cfg.blur > 0 and self.wants_float:  # el backend GPU desenfoca en un shader (gpu_blur_sigma)
             img = np.multiply(fitted, np.float32(1.0 / 255.0), dtype=np.float32)
             img = fast_blur(img, self.ctx.px(cfg.blur))

@@ -70,3 +70,27 @@ def test_render_service_reuses_scene(audio_cfg, features):
         time.sleep(0.05)
     svc.shutdown()
     assert seen == {"same": True, "rebuilt": True, "img": (90, 160, 3)}
+
+
+def test_prune_respects_size_limit_and_keeps_newest(tmp_path, monkeypatch):
+    import os
+
+    from musicviz.audio import cache
+
+    monkeypatch.setenv("MUSICVIZ_CACHE_MAX_MB", "1")
+    sizes = [700_000, 600_000, 300_000, 200_000]  # de la más reciente a la más antigua
+    paths = []
+    for i, size in enumerate(sizes):
+        p = tmp_path / f"e{i}.npz"
+        p.write_bytes(b"x" * size)
+        os.utime(p, (1000 - i, 1000 - i))
+        paths.append(p)
+    cache._prune(tmp_path)
+    # 700 KB caben; +600 KB pasaría de 1 MB: se borra; +300 KB aún cabe; +200 KB ya no
+    assert [p.exists() for p in paths] == [True, False, True, False]
+    # una sola entrada más grande que el límite (p. ej. una mezcla de 1 h) se conserva: es la que se está usando
+    big = tmp_path / "big.npz"
+    big.write_bytes(b"x" * 1_500_000)
+    os.utime(big, (2000, 2000))
+    cache._prune(tmp_path)
+    assert big.exists() and not paths[0].exists()

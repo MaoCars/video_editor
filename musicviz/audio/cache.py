@@ -15,6 +15,7 @@ from .analysis import AudioFeatures
 
 CACHE_VERSION = 1
 MAX_ENTRIES = 24
+MAX_MB = 300  # tamaño máximo en disco (una canción de 3 min ocupa ~20 MB; una mezcla de 1 h, ~400 MB)
 _ARRAYS = ("band_freqs", "spectrum", "bass", "mid", "treble", "rms", "onset", "beats", "beat_env", "kick", "kick_onsets", "drop", "energy_integral")
 
 
@@ -80,11 +81,34 @@ def store(cfg: AudioConfig, fps: float, sr: int, features: AudioFeatures) -> Non
         pass
 
 
+def max_bytes() -> int:
+    try:
+        mb = float(os.environ.get("MUSICVIZ_CACHE_MAX_MB", MAX_MB))
+    except ValueError:
+        mb = MAX_MB
+    return int(max(mb, 0) * 1024 * 1024)
+
+
 def _prune(d: Path) -> None:
-    files = sorted(d.glob("*.npz"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for old in files[MAX_ENTRIES:]:
+    """Borra las entradas menos usadas hasta quedar en MAX_ENTRIES y en el tamaño máximo. La más reciente se
+    conserva siempre (aunque sola supere el límite), para no recalcular la canción que se está editando."""
+    files = []
+    for p in d.glob("*.npz"):
         try:
-            old.unlink()
+            st = p.stat()
+        except OSError:
+            continue
+        files.append((st.st_mtime, st.st_size, p))
+    files.sort(key=lambda f: f[0], reverse=True)
+    limit = max_bytes()
+    kept = total = 0
+    for i, (_, size, path) in enumerate(files):
+        if i == 0 or (kept < MAX_ENTRIES and total + size <= limit):
+            kept += 1
+            total += size
+            continue
+        try:
+            path.unlink()
         except OSError:
             pass
 

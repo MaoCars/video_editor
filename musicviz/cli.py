@@ -254,7 +254,7 @@ def cache_cmd(clear: bool = typer.Option(False, "--clear", help="Borra la caché
         return
     files = list(d.glob("*.npz")) if d.is_dir() else []
     size = sum(f.stat().st_size for f in files) / 1048576
-    console.print(f"Caché de análisis: {d}\n{len(files)} canciones · {size:.1f} MB  (musicviz cache --clear para vaciarla)")
+    console.print(f"Caché de análisis: {d}\n{len(files)} canciones · {size:.1f} MB de {cache.max_bytes() / 1048576:.0f} MB como máximo  (musicviz cache --clear para vaciarla)")
 
 
 @app.command()
