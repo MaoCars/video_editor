@@ -1,7 +1,9 @@
 """Hilo de render de la interfaz: un solo hilo con contexto OpenGL persistente y escena en caché.
 
-Evita crear un contexto por cada vista previa (20-100 ms en Windows) y reconstruir la escena
-(sprites de texto, partículas...) cuando sólo cambia el instante de tiempo.
+- El contexto OpenGL, los shaders compilados y los framebuffers se crean una vez (GpuResources): crear un
+  contexto cuesta 20-100 ms en Windows y compilar los shaders otro tanto.
+- Si sólo cambia el instante de tiempo, la escena se reutiliza tal cual.
+- Si se edita el proyecto, sólo se vuelve a preparar el fondo, capa o efecto que cambió (PreparedCache).
 """
 from __future__ import annotations
 
@@ -12,7 +14,7 @@ from typing import Any, Callable, Optional
 
 from ..audio.analysis import AudioFeatures
 from ..config import ProjectConfig
-from ..render.engine import SceneBase, analyze_project, make_scene, output_size
+from ..render.engine import PreparedCache, SceneBase, analyze_project, make_scene, output_size, resolve_backend
 
 
 class RenderService:
@@ -23,6 +25,8 @@ class RenderService:
         self._scene_key: Optional[tuple] = None
         self._features: Optional[AudioFeatures] = None
         self._features_key: Optional[str] = None
+        self._prepared = PreparedCache()
+        self._gpu = None  # GpuResources, creado en el hilo de render la primera vez que hace falta
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="musicviz-render", daemon=True)
         self._thread.start()
@@ -59,6 +63,10 @@ class RenderService:
                 if self._on_error:
                     self._on_error(str(exc))
         self._release_scene()
+        self._prepared.clear()
+        if self._gpu is not None:
+            self._gpu.release()
+            self._gpu = None
 
     def shutdown(self) -> None:
         self._stop.set()
@@ -72,6 +80,7 @@ class RenderService:
             self._features = analyze_project(project)
             self._features_key = key
             self._release_scene()
+            self._prepared.clear()  # lo preparado depende del audio
             if on_ready:
                 on_ready(self._features)
         return self._features
@@ -84,10 +93,28 @@ class RenderService:
         w, h = output_size(project, scale)
         key = (project.model_dump_json(), w, h, id(self._features))
         if self._scene is None or key != self._scene_key:
+            feats = self.features_for(project)
             self._release_scene()
-            self._scene = make_scene(project, self.features_for(project), w, h)
+            backend = resolve_backend(project.output.backend)
+            gpu = self._gpu_resources() if backend == "gpu" else None
+            self._prepared.begin()
+            try:
+                self._scene = make_scene(project, feats, w, h, backend, cache=self._prepared, gpu=gpu)
+            finally:
+                self._prepared.end()  # libera lo que la nueva escena ya no usa
             self._scene_key = key
         return self._scene
+
+    def _gpu_resources(self):
+        if self._gpu is None:
+            from ..render.gpu.scene import GpuResources
+
+            self._gpu = GpuResources()
+        return self._gpu
+
+    @property
+    def prepared(self) -> PreparedCache:
+        return self._prepared
 
     def invalidate_scene(self) -> None:
         self._scene_key = None

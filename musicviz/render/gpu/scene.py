@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from collections import OrderedDict
 from typing import Iterable, Iterator, Optional
 
 import moderngl
@@ -27,13 +28,115 @@ QUAD = np.array([-1, -1, 1, -1, -1, 1, 1, 1], np.float32)
 INST_FLOATS = 10  # p0(2) p1(2) r(1) col(4) kind(1)
 
 
-class GpuScene(SceneBase):
-    def __init__(self, project: ProjectConfig, features: AudioFeatures, width: int, height: int, ctx: Optional[moderngl.Context] = None):
-        super().__init__(project, features, width, height)
-        self.gl = ctx or create_context()
+# Objetos GL que no dependen del proyecto: se comparten entre escenas sucesivas del mismo tamaño (GpuResources).
+_SHARED_ATTRS = (
+    "p_shapes", "p_mesh", "p_sprite", "p_bg", "p_comp", "p_halo", "p_copy", "p_blur", "p_thr", "p_final", "p_fx",
+    "quad_vbo", "quad_vao", "inst_vbo", "shapes_vao", "mesh_vbo", "mesh_vao", "sprite_vao",
+    "canvas_fbo", "ping_fbo", "layer_fbo", "final_fbo", "_small",
+)
+
+
+def _release_gl(obj) -> None:
+    """Libera un objeto moderngl, o los de un dict/tupla; un framebuffer libera también sus texturas."""
+    if isinstance(obj, dict):
+        for v in obj.values():
+            _release_gl(v)
+        return
+    if isinstance(obj, (tuple, list)):
+        for v in obj:
+            _release_gl(v)
+        return
+    if isinstance(obj, moderngl.Framebuffer):
+        for tex in obj.color_attachments:
+            _release_gl(tex)
+    release = getattr(obj, "release", None)
+    if release is not None:
+        try:
+            release()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class GpuResources:
+    """Contexto OpenGL persistente con shaders compilados y framebuffers por tamaño, para reutilizarlos entre escenas.
+
+    Crear un contexto y compilar ~20 shaders en cada edición cuesta decenas de milisegundos (más en Windows).
+    Debe crearse, usarse y liberarse en un mismo hilo (el de render de la interfaz).
+    """
+
+    MAX_SIZES = 2  # framebuffers de como mucho dos resoluciones (p. ej. calidad media y alta de la vista previa)
+
+    def __init__(self, ctx: Optional[moderngl.Context] = None):
+        self.ctx = ctx or create_context()
         self._own_ctx = ctx is None
+        self._kits: "OrderedDict[tuple[int, int], dict]" = OrderedDict()
+
+    def kit(self, w: int, h: int) -> Optional[dict]:
+        kit = self._kits.get((w, h))
+        if kit is not None:
+            self._kits.move_to_end((w, h))
+        return kit
+
+    def store(self, w: int, h: int, kit: dict) -> None:
+        self._kits[(w, h)] = kit
+        while len(self._kits) > self.MAX_SIZES:
+            _, old = self._kits.popitem(last=False)
+            with GL_LOCK:
+                _release_gl(list(old.values()))
+
+    def __len__(self) -> int:
+        return len(self._kits)
+
+    def release(self) -> None:
         with GL_LOCK:
-            self._setup_gl(width, height)
+            for kit in self._kits.values():
+                _release_gl(list(kit.values()))
+            self._kits.clear()
+            if self._own_ctx:
+                _release_gl(self.ctx)
+
+
+class GpuScene(SceneBase):
+    def __init__(
+        self,
+        project: ProjectConfig,
+        features: AudioFeatures,
+        width: int,
+        height: int,
+        ctx: Optional[moderngl.Context] = None,
+        resources: Optional[GpuResources] = None,
+        cache=None,
+    ):
+        super().__init__(project, features, width, height, cache=cache)
+        if resources is not None:
+            self.gl = resources.ctx
+            self._own_ctx = False
+        else:
+            self.gl = ctx or create_context()
+            self._own_ctx = ctx is None
+        self._shared = resources is not None
+        with GL_LOCK:
+            kit = resources.kit(width, height) if resources is not None else None
+            if kit is None:
+                self._setup_gl(width, height)
+                if resources is not None:
+                    resources.store(width, height, {k: getattr(self, k) for k in _SHARED_ATTRS})
+            else:
+                for k, v in kit.items():
+                    setattr(self, k, v)
+                self.w, self.h = width, height
+                self.inst_cap = self.inst_vbo.size // (INST_FLOATS * 4)  # puede haber crecido en otra escena
+                self.mesh_cap = self.mesh_vbo.size // (6 * 4)
+            self._setup_scene()
+
+    def _setup_scene(self) -> None:
+        """Estado propio de esta escena (texturas de sus sprites y del fondo)."""
+        self._tex_cache: dict = {}
+        self._bg_tex: Optional[moderngl.Texture] = None
+        self._bg_key = None
+        self.background.wants_float = False  # el video de fondo se sube como textura uint8 directamente
+        self.gl.disable(moderngl.DEPTH_TEST)
+        self.gl.disable(moderngl.CULL_FACE)
 
     def _setup_gl(self, width: int, height: int) -> None:
         gl = self.gl
@@ -74,12 +177,6 @@ class GpuScene(SceneBase):
         self.layer_fbo = self._fbo(width, height, "f2")
         self.final_fbo = self._fbo(width, height, "f1")
         self._small: dict[tuple[int, int], tuple[moderngl.Framebuffer, moderngl.Framebuffer]] = {}
-        self._tex_cache: dict = {}
-        self._bg_tex: Optional[moderngl.Texture] = None
-        self._bg_key = None
-        self.background.wants_float = False  # el video de fondo se sube como textura uint8 directamente
-        gl.disable(moderngl.DEPTH_TEST)
-        gl.disable(moderngl.CULL_FACE)
 
     # ------------------------------------------------------------------ utilidades GL
     def _fbo(self, w: int, h: int, dtype: str) -> moderngl.Framebuffer:
@@ -628,8 +725,14 @@ class GpuScene(SceneBase):
                         tex.release()
                     elif isinstance(tex, tuple) and tex and isinstance(tex[0], moderngl.Texture):
                         tex[0].release()
+                self._tex_cache = {}
+                if self._bg_tex is not None:
+                    self._bg_tex.release()
+                    self._bg_tex = None
                 if self._own_ctx:
                     self.gl.release()
+                elif not self._shared:  # contexto ajeno sin GpuResources: liberar lo que creó esta escena
+                    _release_gl([getattr(self, k) for k in _SHARED_ATTRS])
             except Exception:  # noqa: BLE001
                 pass
         self.gl = None

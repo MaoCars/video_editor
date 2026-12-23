@@ -16,21 +16,91 @@ from .canvas import Canvas, RenderContext, float_to_uint8, premultiplied_to_rgba
 from .sections import SectionTimeline, resolve_sections
 
 
+def _close_quietly(obj) -> None:
+    close = getattr(obj, "close", None)
+    if close is not None:
+        try:
+            close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class PreparedCache:
+    """Fondo, capas y efectos ya preparados, reutilizables entre escenas consecutivas.
+
+    La interfaz reconstruye la escena en cada edición; con esta caché sólo se vuelve a preparar lo que cambió
+    (p. ej. editar un texto ya no vuelve a simular las ráfagas de partículas de toda la canción). Uso:
+    `begin()`, construir la escena con `cache=...` y `end()`, que libera lo que las últimas `keep` escenas ya
+    no usan. Con keep=2 sobreviven a la vez la vista previa rápida (al arrastrar) y la de calidad completa.
+    Los objetos de la caché son suyos: la escena no los cierra.
+    """
+
+    def __init__(self, keep: int = 2) -> None:
+        self.keep = max(int(keep), 1)
+        self._items: dict = {}
+        self._last_used: dict = {}
+        self._gen = 0
+        self.hits = 0
+        self.misses = 0
+
+    def begin(self) -> None:
+        self._gen += 1
+
+    def get(self, key, build: Callable[[], object]):
+        obj = self._items.get(key)
+        if obj is None:
+            obj = build()
+            self._items[key] = obj
+            self.misses += 1
+        else:
+            self.hits += 1
+        self._last_used[key] = self._gen
+        return obj
+
+    def end(self) -> None:
+        oldest = self._gen - self.keep + 1
+        for key in [k for k, g in self._last_used.items() if g < oldest]:
+            del self._last_used[key]
+            _close_quietly(self._items.pop(key))
+
+    def clear(self) -> None:
+        for obj in self._items.values():
+            _close_quietly(obj)
+        self._items.clear()
+        self._last_used.clear()
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+
 class SceneBase:
     """Fondo + capas + efectos preparados para una resolución concreta (común a los backends CPU y GPU)."""
 
-    def __init__(self, project: ProjectConfig, features: AudioFeatures, width: int, height: int):
+    def __init__(self, project: ProjectConfig, features: AudioFeatures, width: int, height: int, cache: Optional[PreparedCache] = None):
         self.project = project
         self.features = features
         self.ctx = RenderContext(width=width, height=height, fps=features.fps, n_frames=features.n_frames)
-        self.background = Background(project.background)
-        self.layers = [build_layer(cfg) for cfg in project.layers if cfg.enabled]
-        self.effects = [build_effect(cfg) for cfg in project.effects if cfg.enabled]
-        self.background.prepare(self.ctx, features)
-        for layer in self.layers:
-            layer.prepare(self.ctx, features)
-        for effect in self.effects:
-            effect.prepare(self.ctx, features)
+        self._cache = cache
+        # La clave incluye el backend (el GPU cambia cómo el fondo entrega el video), el tamaño y el audio.
+        base = (type(self).__name__, width, height, features.fps, features.n_frames, id(features))
+        seen: dict = {}
+
+        def prepared(kind: str, cfg, factory):
+            def build():
+                obj = factory(cfg)
+                obj.prepare(self.ctx, features)
+                return obj
+
+            if cache is None:
+                return build()
+            data = cfg.model_dump_json()
+            occurrence = seen.get((kind, data), 0)  # dos capas idénticas no comparten objeto
+            seen[(kind, data)] = occurrence + 1
+            return cache.get((kind, data, occurrence) + base, build)
+
+        self.background = prepared("background", project.background, Background)
+        self.layers = [prepared("layer", cfg, build_layer) for cfg in project.layers if cfg.enabled]
+        self.effects = [prepared("effect", cfg, build_effect) for cfg in project.effects if cfg.enabled]
         self.transparent = bool(project.output.transparent)
         self.timeline = SectionTimeline(resolve_sections(project, features))
 
@@ -74,15 +144,16 @@ class SceneBase:
 
     def close(self) -> None:
         """Libera recursos (hilo de decodificación de video, contexto GL...)."""
-        self.background.close()
+        if self._cache is None:  # con caché, el fondo (y su video) es de la caché
+            self.background.close()
 
 
 class Scene(SceneBase):
     """Backend CPU (NumPy + OpenCV)."""
 
-    def __init__(self, project: ProjectConfig, features: AudioFeatures, width: int, height: int):
+    def __init__(self, project: ProjectConfig, features: AudioFeatures, width: int, height: int, cache: Optional[PreparedCache] = None):
         require_cv2()
-        super().__init__(project, features, width, height)
+        super().__init__(project, features, width, height, cache=cache)
         self.canvas = Canvas(width, height, track_alpha=self.transparent)
 
     def render_float(self, index: int) -> np.ndarray:
@@ -129,14 +200,27 @@ def resolve_backend(requested: str) -> str:
     return "cpu"
 
 
-def make_scene(project: ProjectConfig, features: AudioFeatures, width: int, height: int, backend: Optional[str] = None) -> SceneBase:
-    """Crea la escena con el backend indicado (None = el del proyecto)."""
+def make_scene(
+    project: ProjectConfig,
+    features: AudioFeatures,
+    width: int,
+    height: int,
+    backend: Optional[str] = None,
+    *,
+    cache: Optional[PreparedCache] = None,
+    gpu=None,
+) -> SceneBase:
+    """Crea la escena con el backend indicado (None = el del proyecto).
+
+    `cache` reutiliza capas ya preparadas y `gpu` (un GpuResources) reutiliza el contexto OpenGL, los shaders
+    compilados y los framebuffers: los usa la interfaz, que reconstruye la escena en cada edición.
+    """
     chosen = resolve_backend(backend or project.output.backend)
     if chosen == "gpu":
         from .gpu.scene import GpuScene
 
-        return GpuScene(project, features, width, height)
-    return Scene(project, features, width, height)
+        return GpuScene(project, features, width, height, resources=gpu, cache=cache)
+    return Scene(project, features, width, height, cache=cache)
 
 
 def output_size(project: ProjectConfig, scale: float = 1.0) -> tuple[int, int]:
