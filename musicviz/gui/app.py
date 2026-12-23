@@ -2171,16 +2171,20 @@ class App(tk.Tk):
         y = (y_root - self.preview.winfo_rooty() - oy) / max(dh, 1)
         return (round(x, 3), round(y, 3)) if 0 <= x <= 1 and 0 <= y <= 1 else None
 
-    def _ask_image_use(self, path: str, x_root: int, y_root: int):
+    def _image_use_menu(self, path: str, x_root: int, y_root: int) -> tk.Menu:
+        """Menú «¿para qué es esta imagen?» al soltar una imagen (se construye aparte para poder probarlo)."""
         menu = tk.Menu(self, tearoff=0)
         rel = self._preview_rel(x_root, y_root)
         menu.add_command(label="Usar como imagen de fondo", command=lambda: self._set_background_media("image", path))
         menu.add_command(label="Añadir como imagen (logo, portada…)" + (" aquí" if rel else ""), command=lambda: self._add_image_layer(path, rel))
+        return menu
+
+    def _ask_image_use(self, path: str, x_root: int, y_root: int):
+        menu = self._image_use_menu(path, x_root, y_root)
         try:
-            menu.tk_popup(x_root or self.winfo_pointerx(), y_root or self.winfo_pointery())
+            menu.tk_popup(x_root or self.winfo_pointerx(), y_root or self.winfo_pointery())  # en Windows espera la elección
         finally:
             menu.grab_release()
-        return menu
 
     def _set_background_media(self, kind: str, path: str):
         field = "video" if kind == "video" else "image"

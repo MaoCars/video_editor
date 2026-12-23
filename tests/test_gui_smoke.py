@@ -542,13 +542,16 @@ def test_gui_drag_and_drop(app, tmp_path, monkeypatch):
     shutil.copy(app.project.audio.file, song)
     app._on_drop([str(song)])
     assert app.audio_var.get() == str(song) and app.project.audio.file == str(song)
-    clip = tmp_path / "fondo.mp4"
-    clip.write_bytes(b"")  # sólo importa la extensión: se asigna como video de fondo
-    app._on_drop([str(clip)])
-    assert app.project.background.type == "video" and app.project.background.video == str(clip)
+    if shutil.which("ffmpeg"):
+        import subprocess
+
+        clip = tmp_path / "fondo.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=blue:s=64x36:r=30:d=1", "-pix_fmt", "yuv420p", str(clip)], check=True)
+        app._on_drop([str(clip)])
+        assert app.project.background.type == "video" and app.project.background.video == str(clip)
     img = tmp_path / "logo.png"
     Image.new("RGB", (32, 32), (10, 200, 10)).save(img)
-    menu = app._ask_image_use(str(img), 0, 0)
+    menu = app._image_use_menu(str(img), 0, 0)  # el menú emergente real espera un clic (en Windows bloquea)
     assert menu.index("end") == 1  # «fondo» y «añadir como imagen»
     menu.invoke(1)
     assert app.project.layers[-1].type == "image" and app.project.layers[-1].file == str(img)
@@ -595,7 +598,8 @@ def test_gui_batch_render(app, tmp_path, monkeypatch):
     assert app._rendering
     assert _pump(app, lambda: not app._rendering, timeout=180)
     assert all(Path(j.output).is_file() for j in jobs)
-    assert any(s.startswith("Video 2/2") for s in statuses) and "2 videos listos" in app.status_var.get()
+    # la barra de estado la comparten otros trabajos (la vista previa): se comprueban los mensajes del lote
+    assert any(s.startswith("Video 2/2") for s in statuses) and any("2 videos listos" in s for s in statuses)
 
 
 def test_gui_remembers_window_size(audio_cfg, tmp_path, monkeypatch):
