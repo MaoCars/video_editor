@@ -21,7 +21,8 @@ ALPHA_CODECS = ("prores_4444", "qtrle", "vp9_alpha", "png_sequence")
 
 
 class StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    # use_attribute_docstrings: el texto bajo cada campo pasa a su descripción (ayudas emergentes de la interfaz)
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True)
 
 
 PALETTE = "palette"

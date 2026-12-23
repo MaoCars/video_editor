@@ -109,6 +109,11 @@ musicviz gui mi_video.yaml   # abrir un proyecto existente
   timeline) y la casilla *Bucle* lo repite al reproducir, también en la ventana GL: ideal para ajustar un drop
   sin escuchar toda la canción.
 - **Deshacer / rehacer** (Ctrl+Z / Ctrl+Y, menú *Editar*): cada cambio del proyecto se puede deshacer, hasta 100 pasos.
+- **Deslizadores y ayudas**: los valores numéricos tienen un deslizador junto a la casilla; al arrastrarlo la vista
+  previa cambia en vivo y todo el arrastre cuenta como un solo paso de deshacer. Deja el ratón sobre el nombre de
+  cualquier opción (marcado con ⓘ) para ver qué hace.
+- **Atajos de teclado** (menú *Ayuda → Atajos de teclado* o F1): Espacio reproduce o detiene, Inicio vuelve al
+  principio, Ctrl+R renderiza, Ctrl+G abre la ventana OpenGL, Ctrl+D duplica la capa o efecto seleccionado.
 - **Autoguardado**: unos segundos después de cada cambio se guarda una copia; si la aplicación se cierra sin guardar,
   al abrirla de nuevo ofrece recuperar el proyecto.
 - **Renderizar video**: render completo o un fragmento (*Desde* / *Duración* / *Escala*) con barra de progreso,

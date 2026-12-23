@@ -26,6 +26,8 @@ from ..presets import load_preset, preset_names
 from ..render.canvas import over_checkerboard
 from . import autosave
 from .fields import FieldSpec, apply_value, field_specs, format_value, replace_submodel
+from .help import field_help, slider_range
+from .tooltip import add_tooltip
 from .recent import add_recent, clear_recent, load_recent, remove_recent
 from .renderer import RenderService
 from .hittest import ROTATION_FIELD, SIZE_FIELD, hit_layer, layer_polygon
@@ -184,12 +186,23 @@ class ModelForm(ttk.Frame):
     on_change(new_model) se llama con una copia validada cada vez que el usuario cambia un campo.
     """
 
-    def __init__(self, master, model: BaseModel, on_change: Callable[[BaseModel], None], exclude: tuple[str, ...] = (), status: Optional[Callable[[str], None]] = None):
+    def __init__(
+        self,
+        master,
+        model: BaseModel,
+        on_change: Callable[[BaseModel], None],
+        exclude: tuple[str, ...] = (),
+        status: Optional[Callable[[str], None]] = None,
+        gesture: Optional[tuple[Callable[[], None], Callable[[], None]]] = None,
+    ):
         super().__init__(master)
         self.model = model
         self.on_change = on_change
         self.status = status or (lambda s: None)
+        self.gesture = gesture  # (empieza, termina) un arrastre de deslizador: un solo paso de deshacer
         self._color_lists: dict[str, ColorList] = {}
+        self._slider_pending: Optional[tuple[FieldSpec, Any]] = None
+        self._slider_after: Optional[str] = None
         self.columnconfigure(1, weight=1)
         self._build(exclude)
 
@@ -222,21 +235,27 @@ class ModelForm(ttk.Frame):
                 box = ttk.LabelFrame(parent, text=spec.label)
                 box.grid(row=row, column=0, columnspan=3, sticky="ew", padx=4, pady=4)
                 box.columnconfigure(0, weight=1)
-                sub = ModelForm(box, value, lambda m, n=spec.name: self._set_sub(n, m), status=self.status)
+                sub = ModelForm(box, value, lambda m, n=spec.name: self._set_sub(n, m), status=self.status, gesture=self.gesture)
                 sub.pack(fill="x")
                 row += 1
                 continue
-            ttk.Label(parent, text=spec.label).grid(row=row, column=0, sticky="w", padx=(6, 8), pady=2)
+            help_text = None if spec.readonly else field_help(type(self.model), spec.name)
+            label = ttk.Label(parent, text=spec.label + ("  ⓘ" if help_text else ""))
+            label.grid(row=row, column=0, sticky="w", padx=(6, 8), pady=2)
+            add_tooltip(help_text, label)
+            rng = slider_range(type(self.model), spec.name) if spec.kind in ("float", "int") else None
             if spec.kind == "bool":
                 var = tk.BooleanVar(value=bool(value))
                 w = ttk.Checkbutton(parent, variable=var, command=lambda s=spec, v=var: self._commit(s, v.get()))
                 w.grid(row=row, column=1, sticky="w")
+                add_tooltip(help_text, w)
             elif spec.kind == "choice":
                 var = tk.StringVar(value=str(value) if value is not None else "")
                 values = [str(c) for c in spec.choices] + ([""] if spec.optional else [])
                 w = ttk.Combobox(parent, textvariable=var, values=values, state="readonly", width=16)
                 w.grid(row=row, column=1, sticky="w")
                 w.bind("<<ComboboxSelected>>", lambda e, s=spec, v=var: self._commit(s, v.get()))
+                add_tooltip(help_text, w)
             elif spec.kind == "str" and spec.readonly:
                 ttk.Label(parent, text=str(value), font=("TkDefaultFont", 9, "bold")).grid(row=row, column=1, sticky="w")
             elif spec.kind == "font":
@@ -251,12 +270,15 @@ class ModelForm(ttk.Frame):
                 widget = ColorList(parent, list(value or []), lambda cols, s=spec: self._commit_colors(s, cols))
                 widget.grid(row=row, column=1, columnspan=2, sticky="ew", pady=(2, 4))
                 self._color_lists[spec.name] = widget
+            elif rng is not None:
+                self._build_slider(parent, row, spec, value, rng, help_text)
             else:
                 var = tk.StringVar(value=format_value(value, spec))
                 entry = ttk.Entry(parent, textvariable=var, width=28)
                 entry.grid(row=row, column=1, sticky="ew")
                 entry.bind("<Return>", lambda e, s=spec, v=var, w=entry: self._commit(s, v.get(), w))
                 entry.bind("<FocusOut>", lambda e, s=spec, v=var, w=entry: self._commit(s, v.get(), w))
+                add_tooltip(help_text, entry)
                 if spec.kind == "color":
                     side = ttk.Frame(parent)
                     side.grid(row=row, column=2, padx=2)
@@ -268,6 +290,62 @@ class ModelForm(ttk.Frame):
                     ttk.Button(parent, text="…", width=3, command=lambda s=spec, v=var, w=entry: self._pick_file(s, v, w)).grid(row=row, column=2, padx=2)
             row += 1
         return row
+
+    def _build_slider(self, parent, row: int, spec: FieldSpec, value, rng: tuple[float, float], help_text: Optional[str]):
+        """Campo numérico con casilla de texto y deslizador enlazados. Arrastrar actualiza la vista previa en vivo."""
+        lo, hi = rng
+        box = ttk.Frame(parent)
+        box.grid(row=row, column=1, columnspan=2, sticky="ew")
+        box.columnconfigure(1, weight=1)
+        var = tk.StringVar(value=format_value(value, spec))
+        entry = ttk.Entry(box, textvariable=var, width=8)
+        entry.grid(row=0, column=0, sticky="w")
+        pos = tk.DoubleVar(value=min(max(float(value), lo), hi) if value is not None else lo)
+        is_int = spec.kind == "int"
+
+        def moved(raw: str) -> None:
+            v = float(raw)
+            v = int(round(v)) if is_int else round(v, 3 if hi - lo <= 2 else 2 if hi - lo <= 50 else 1)
+            text = format_value(v, spec)
+            if var.get() != text:
+                var.set(text)
+                self._slider_commit(spec, text)
+
+        scale = ttk.Scale(box, from_=lo, to=hi, orient="horizontal", variable=pos, command=moved)
+        scale.grid(row=0, column=1, sticky="ew", padx=(6, 2))
+        scale.bind("<ButtonPress-1>", lambda e: self.gesture and self.gesture[0](), add="+")
+        scale.bind("<ButtonRelease-1>", lambda e: self._slider_release(), add="+")
+
+        def typed(event=None) -> None:
+            self._commit(spec, var.get(), entry)
+            try:
+                pos.set(min(max(float(var.get()), lo), hi))
+            except ValueError:
+                pass
+
+        entry.bind("<Return>", typed)
+        entry.bind("<FocusOut>", typed)
+        add_tooltip(help_text, entry, scale)
+
+    def _slider_commit(self, spec: FieldSpec, raw: str) -> None:
+        """Aplica el valor del deslizador como mucho cada 60 ms (el arrastre genera muchos eventos)."""
+        self._slider_pending = (spec, raw)
+        if self._slider_after is None:
+            self._slider_after = self.after(60, self._slider_flush)
+
+    def _slider_flush(self) -> None:
+        self._slider_after = None
+        pending, self._slider_pending = self._slider_pending, None
+        if pending is not None:
+            self._commit(*pending)
+
+    def _slider_release(self) -> None:
+        if self._slider_after is not None:
+            self.after_cancel(self._slider_after)
+            self._slider_after = None
+        self._slider_flush()
+        if self.gesture:
+            self.gesture[1]()
 
     def _set_sub(self, name: str, sub: BaseModel):
         try:
@@ -374,6 +452,8 @@ class App(tk.Tk):
         self._snapshot = self.project.model_dump_json()
         self._autosave_after: Optional[str] = None
         self._settle_after: Optional[str] = None
+        self._gesture = False  # arrastrando un deslizador: los cambios cuentan como un solo paso de deshacer
+        self._gesture_hooks = (self._gesture_start, self._gesture_end)
         self._loop_a: Optional[float] = None  # bucle A-B de reproducción
         self._loop_b: Optional[float] = None
         self._last_output: Optional[Path] = None
@@ -399,15 +479,25 @@ class App(tk.Tk):
         m.add_cascade(label="Recientes", menu=self.recent_menu)
         self._refresh_recent_menu()
         m.add_command(label="Guardar", command=self._save, accelerator="Ctrl+S")
-        m.add_command(label="Guardar como…", command=self._save_as)
+        m.add_command(label="Guardar como…", command=self._save_as, accelerator="Ctrl+Mayús+S")
         m.add_separator()
         m.add_command(label="Salir", command=self._on_close)
         menubar.add_cascade(label="Archivo", menu=m)
         self.edit_menu = tk.Menu(menubar, tearoff=0)
         self.edit_menu.add_command(label="Deshacer", command=self._undo_cmd, accelerator="Ctrl+Z", state="disabled")
         self.edit_menu.add_command(label="Rehacer", command=self._redo_cmd, accelerator="Ctrl+Y", state="disabled")
+        self.edit_menu.add_separator()
+        self.edit_menu.add_command(label="Duplicar capa o efecto seleccionado", command=self._dup_current, accelerator="Ctrl+D")
         menubar.add_cascade(label="Editar", menu=self.edit_menu)
+        r = tk.Menu(menubar, tearoff=0)
+        r.add_command(label="Reproducir / detener", command=self._toggle_play, accelerator="Espacio")
+        r.add_command(label="Ir al principio", command=lambda: self._tl_seek(0.0), accelerator="Inicio")
+        r.add_command(label="Ventana OpenGL a resolución completa", command=self._toggle_player, accelerator="Ctrl+G")
+        r.add_separator()
+        r.add_command(label="Renderizar video", command=self._start_render, accelerator="Ctrl+R")
+        menubar.add_cascade(label="Reproducción", menu=r)
         h = tk.Menu(menubar, tearoff=0)
+        h.add_command(label="Atajos de teclado", command=self._show_shortcuts, accelerator="F1")
         h.add_command(label="Comprobar entorno (ffmpeg / NVENC)", command=self._check_env)
         h.add_command(label="Acerca de", command=lambda: messagebox.showinfo("musicviz", "musicviz — generador de videos music visualizer.\nEdita el proyecto a la izquierda, mira la vista previa a la derecha y pulsa Renderizar."))
         menubar.add_cascade(label="Ayuda", menu=h)
@@ -418,6 +508,75 @@ class App(tk.Tk):
         self.bind_all("<Control-z>", self._undo_cmd)
         self.bind_all("<Control-y>", self._redo_cmd)
         self.bind_all("<Control-Shift-Z>", self._redo_cmd)
+        self.bind_all("<Control-Shift-S>", lambda e: self._save_as())
+        self.bind_all("<space>", lambda e: self._shortcut(e, self._toggle_play))
+        self.bind_all("<Home>", lambda e: self._shortcut(e, lambda: self._tl_seek(0.0)))
+        self.bind_all("<Control-d>", lambda e: self._shortcut(e, self._dup_current))
+        self.bind_all("<Control-r>", lambda e: self._shortcut(e, self._start_render, in_text=True))
+        self.bind_all("<Control-g>", lambda e: self._shortcut(e, self._toggle_player, in_text=True))
+        self.bind_all("<F1>", lambda e: self._show_shortcuts())
+
+    # Widgets donde una tecla ya significa algo (escribir, pulsar el botón enfocado, mover el cursor): ahí
+    # los atajos de una sola tecla y Ctrl+D (borrar carácter en Tk) no deben actuar.
+    _TEXT_CLASSES = {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox", "Combobox"}
+    _BUTTON_CLASSES = {"Button", "TButton", "Checkbutton", "TCheckbutton", "Radiobutton", "TRadiobutton", "TScale", "Scale"}
+
+    def _shortcut(self, event, action: Callable[[], Any], in_text: bool = False):
+        cls = event.widget.winfo_class() if isinstance(event.widget, tk.Misc) else ""
+        if not in_text and (cls in self._TEXT_CLASSES or cls in self._BUTTON_CLASSES):
+            return None
+        if isinstance(event.widget, tk.Misc) and event.widget.winfo_toplevel() is not self:
+            return None  # diálogos (keyframe, recuperar...) tienen sus propias teclas
+        action()
+        return "break"
+
+    def _dup_current(self):
+        tab = self.nb.index(self.nb.select()) if hasattr(self, "nb") else 0
+        kind = {1: "layers", 2: "effects", 3: "sections"}.get(tab)
+        if kind is None or self._selected(kind) is None:
+            self._set_status("Selecciona una capa, un efecto o una sección para duplicarlo (Ctrl+D)")
+            return
+        self._dup_item(kind)
+
+    SHORTCUTS = [
+        ("Espacio", "Reproducir / detener"),
+        ("Inicio", "Volver al principio de la canción"),
+        ("Ctrl+R", "Renderizar el video"),
+        ("Ctrl+G", "Abrir o cerrar la ventana OpenGL a resolución completa"),
+        ("Ctrl+D", "Duplicar la capa, efecto o sección seleccionada"),
+        ("Ctrl+Z / Ctrl+Y", "Deshacer / rehacer"),
+        ("Ctrl+N / Ctrl+O", "Nuevo proyecto desde preset / abrir proyecto"),
+        ("Ctrl+S / Ctrl+Mayús+S", "Guardar / guardar como"),
+        ("F1", "Esta lista"),
+        ("", ""),
+        ("En la vista previa", ""),
+        ("Clic y arrastrar", "Seleccionar y mover una capa (en zona libre: mover el encuadre del fondo)"),
+        ("Rueda", "Cambiar el tamaño de lo seleccionado (en el fondo: zoom)"),
+        ("Mayús+rueda", "Girar la imagen o el círculo"),
+        ("Flechas (Mayús: ×10)", "Mover lo seleccionado 1 px"),
+        ("Supr / Esc", "Borrar / deseleccionar la capa"),
+        ("", ""),
+        ("En los formularios", ""),
+        ("Deslizador", "Arrastra para ver el cambio en vivo; cuenta como un solo paso de deshacer"),
+        ("ⓘ junto al nombre", "Deja el ratón encima para ver qué hace cada opción"),
+    ]
+
+    def _show_shortcuts(self):
+        win = tk.Toplevel(self)
+        win.title("Atajos de teclado")
+        win.transient(self)
+        win.resizable(False, False)
+        frame = ttk.Frame(win, padding=12)
+        frame.pack(fill="both", expand=True)
+        for r, (keys, what) in enumerate(self.SHORTCUTS):
+            if keys and not what:
+                ttk.Label(frame, text=keys, font=("TkDefaultFont", 10, "bold")).grid(row=r, column=0, columnspan=2, sticky="w", pady=(6, 2))
+                continue
+            ttk.Label(frame, text=keys, font=("TkDefaultFont", 9, "bold")).grid(row=r, column=0, sticky="w", padx=(0, 14))
+            ttk.Label(frame, text=what).grid(row=r, column=1, sticky="w")
+        ttk.Button(frame, text="Cerrar", command=win.destroy).grid(row=len(self.SHORTCUTS), column=0, columnspan=2, pady=(12, 0))
+        win.bind("<Escape>", lambda e: win.destroy())
+        return win
 
     def _build_ui(self):
         top = ttk.Frame(self, padding=(8, 6))
@@ -638,6 +797,8 @@ class App(tk.Tk):
     # ------------------------------------------------------------------ deshacer / rehacer
     def _record_history(self):
         """Guarda el estado anterior del proyecto si ha cambiado (una entrada por cambio, no por arrastre)."""
+        if self._gesture:
+            return  # se apila una sola vez, al soltar el deslizador
         cur = self.project.model_dump_json()
         if cur == self._snapshot:
             return
@@ -759,7 +920,7 @@ class App(tk.Tk):
         ):
             box = ttk.LabelFrame(inner, text=title, padding=4)
             box.pack(fill="x", padx=4, pady=4)
-            ModelForm(box, model, setter, exclude=exclude, status=self._set_status).pack(fill="x")
+            ModelForm(box, model, setter, exclude=exclude, status=self._set_status, gesture=self._gesture_hooks).pack(fill="x")
 
     def _set_output(self, m):
         self.project.output = m
@@ -775,8 +936,23 @@ class App(tk.Tk):
 
     def _changed(self):
         self._mark_dirty()
+        if self._gesture:  # arrastrando un deslizador: vista previa rápida en vivo; la timeline, al soltar
+            self._request_preview(force=True, quick=True)
+            return
         self._refresh_timeline()
         self._request_preview()
+
+    def _gesture_start(self):
+        self._gesture = True
+
+    def _gesture_end(self):
+        if not self._gesture:
+            return
+        self._gesture = False
+        self._record_history()
+        self._refresh_timeline()
+        self._quick_preview = False
+        self._request_preview(force=True)
 
     def _on_paths_changed(self):
         if self._suspend_traces:
@@ -823,7 +999,7 @@ class App(tk.Tk):
             ttk.Label(form.inner, text="Añade un elemento con el botón ＋", padding=10).pack()
             return
         idx = lb.curselection()[0]
-        ModelForm(form.inner, items[idx], lambda m, k=kind, i=idx: self._set_item(k, i, m), status=self._set_status).pack(fill="x", padx=4, pady=4)
+        ModelForm(form.inner, items[idx], lambda m, k=kind, i=idx: self._set_item(k, i, m), status=self._set_status, gesture=self._gesture_hooks).pack(fill="x", padx=4, pady=4)
         if kind == "layers":
             self._build_keyframe_panel(form.inner, idx)
 

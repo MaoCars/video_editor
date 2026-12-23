@@ -381,3 +381,105 @@ def test_gui_playback_reports_missing_audio_device(app, monkeypatch):
     assert "salida de sonido" in app.status_var.get()
     assert app._playing  # la imagen sigue reproduciéndose
     app._stop_play()
+
+
+def _find(widget, cls):
+    found = []
+    for child in widget.winfo_children():
+        if isinstance(child, cls):
+            found.append(child)
+        found.extend(_find(child, cls))
+    return found
+
+
+def test_gui_slider_drag_is_live_and_one_undo_step(app):
+    """Arrastrar un deslizador cambia el valor en vivo con vista rápida y deja un único paso de deshacer."""
+    from tkinter import ttk
+
+    assert _pump(app, lambda: app._photo is not None)
+    app.nb.select(1)
+    app.layers_list.selection_clear(0, "end")
+    app.layers_list.selection_set(0)
+    app._show_item_form("layers")
+    app.update()
+    scales = _find(app.layers_form.inner, ttk.Scale)
+    assert scales, "los campos numéricos con rango deberían tener deslizador"
+    opacity_scale = next(s for s in scales if float(s.cget("to")) == 1.0 and float(s.cget("from")) == 0.0)
+    undo_before = len(app._undo)
+    original = app.project.layers[0].opacity
+    form = opacity_scale.master.master
+    while not hasattr(form, "_slider_commit"):
+        form = form.master
+    form.gesture[0]()                                  # ratón pulsado
+    for v in (0.8, 0.6, 0.4):
+        opacity_scale.set(v)  # como si el usuario lo moviera: ttk.Scale llama a su command
+        app.update()
+        time.sleep(0.07)
+        app.update()
+        assert app._quick_preview                      # vista previa rápida mientras se arrastra
+    form._slider_release()                             # ratón suelto
+    app.update()
+    assert app.project.layers[0].opacity == pytest.approx(0.4)
+    assert len(app._undo) == undo_before + 1           # un solo paso de deshacer para todo el arrastre
+    app._undo_cmd()
+    assert app.project.layers[0].opacity == pytest.approx(original)
+
+
+def test_gui_keyboard_shortcuts(app, monkeypatch):
+    from tkinter import ttk
+
+    assert _pump(app, lambda: app._features is not None)
+    calls = []
+    monkeypatch.setattr(app, "_toggle_play", lambda: calls.append("play"))
+    monkeypatch.setattr(app, "_start_render", lambda: calls.append("render"))
+    # Espacio con el foco en la vista previa reproduce; con el foco en una casilla de texto, no
+    app.preview.focus_force()
+    app.update()
+    app.preview.event_generate("<space>")
+    app.update()
+    entry = _find(app.tab_project.inner, ttk.Entry)[0]
+    entry.focus_force()
+    app.update()
+    entry.event_generate("<space>")
+    app.update()
+    assert calls == ["play"]
+    # Ctrl+R renderiza incluso desde una casilla de texto
+    entry.event_generate("<Control-r>")
+    app.update()
+    assert calls == ["play", "render"]
+    # Ctrl+D duplica la capa seleccionada
+    app.nb.select(1)
+    app.layers_list.selection_clear(0, "end")
+    app.layers_list.selection_set(0)
+    n = len(app.project.layers)
+    app.layers_list.focus_force()
+    app.update()
+    app.layers_list.event_generate("<Control-d>")
+    app.update()
+    assert len(app.project.layers) == n + 1
+    # F1 abre la lista de atajos
+    win = app._show_shortcuts()
+    app.update()
+    assert win.winfo_exists()
+    win.destroy()
+
+
+def test_gui_form_rows_have_tooltips(app):
+    from musicviz.gui.tooltip import Tooltip
+
+    created = []
+    orig = Tooltip.__init__
+
+    def spy(self, widget, text):
+        created.append(text)
+        orig(self, widget, text)
+
+    import musicviz.gui.tooltip as tt
+
+    tt.Tooltip.__init__ = spy
+    try:
+        app._build_project_tab()
+        app.update()
+    finally:
+        tt.Tooltip.__init__ = orig
+    assert len(created) > 30 and all(created)
