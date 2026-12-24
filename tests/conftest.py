@@ -51,3 +51,6 @@ def features(audio_cfg, waveform):
 def _no_update_check(monkeypatch):
     """Las pruebas nunca consultan GitHub: la que prueba el aviso de versión lo reactiva y simula la respuesta."""
     monkeypatch.setenv("MUSICVIZ_NO_UPDATE_CHECK", "1")
+    # Las pruebas de la interfaz crean muchas ventanas en el mismo proceso y en Windows volver a cargar tkdnd
+    # en cada una puede colgarse; sólo la prueba de arrastrar y soltar lo activa (marca @pytest.mark.dnd).
+    monkeypatch.setenv("MUSICVIZ_NO_DND", "1")

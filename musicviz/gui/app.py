@@ -2251,6 +2251,9 @@ class App(tk.Tk):
             return
         self._save_window()
         self._stop_play()
+        from .dnd import disable_file_drop
+
+        disable_file_drop(self)
         self._close_player()
         autosave.clear()
         self.renderer.shutdown()

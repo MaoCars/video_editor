@@ -42,3 +42,4 @@ musicviz = ["presets/*.yaml"]
 timeout = 600  # una prueba colgada falla con su traza en vez de bloquear el job de CI
 timeout_method = "thread"
 testpaths = ["tests"]
+markers = ["dnd: la prueba necesita arrastrar y soltar (tkdnd) activo"]

@@ -4,6 +4,7 @@ Si la extensión no está disponible, la app funciona igual sin esta función.
 """
 from __future__ import annotations
 
+import os
 import sys
 import tkinter as tk
 from pathlib import Path
@@ -27,7 +28,10 @@ def classify(paths: list[str]) -> dict[str, list[str]]:
 
 
 def enable_file_drop(root: tk.Tk, widgets: list[tk.Misc], on_drop: Callable[[list[str], int, int], None]) -> bool:
-    """Registra `widgets` (y lo que contienen) como destino de archivos. Devuelve False si no hay tkdnd."""
+    """Registra `widgets` (y lo que contienen) como destino de archivos. Devuelve False si no hay tkdnd.
+    MUSICVIZ_NO_DND=1 lo desactiva (pruebas que crean muchas ventanas en un mismo proceso)."""
+    if os.environ.get("MUSICVIZ_NO_DND"):
+        return False
     try:
         from tkinterdnd2 import DND_FILES, TkinterDnD
 
@@ -45,11 +49,24 @@ def enable_file_drop(root: tk.Tk, widgets: list[tk.Misc], on_drop: Callable[[lis
         return getattr(event, "action", "copy")
 
     ok = False
+    registered = []
     for w in widgets:
         try:
             w.drop_target_register(DND_FILES)
             w.dnd_bind("<<Drop>>", handler)
+            registered.append(w)
             ok = True
         except Exception as exc:  # noqa: BLE001
             print(f"arrastrar y soltar: no se pudo registrar {w}: {exc}", file=sys.stderr)
+    root._dnd_targets = registered  # type: ignore[attr-defined]  - para liberarlos al cerrar
     return ok
+
+
+def disable_file_drop(root: tk.Tk) -> None:
+    """Quita los destinos registrados (en Windows libera el registro OLE de la ventana al cerrarla)."""
+    for w in getattr(root, "_dnd_targets", []):
+        try:
+            w.drop_target_unregister()
+        except Exception:  # noqa: BLE001
+            pass
+    root._dnd_targets = []  # type: ignore[attr-defined]

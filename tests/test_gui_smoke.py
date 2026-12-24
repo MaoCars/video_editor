@@ -8,8 +8,10 @@ tk = pytest.importorskip("tkinter")
 
 
 @pytest.fixture
-def app(audio_cfg, tmp_path, monkeypatch):
+def app(audio_cfg, tmp_path, monkeypatch, request):
     monkeypatch.setenv("MUSICVIZ_CONFIG_DIR", str(tmp_path / "cfg"))
+    if request.node.get_closest_marker("dnd"):
+        monkeypatch.delenv("MUSICVIZ_NO_DND", raising=False)
     from musicviz.gui.app import App
     from musicviz.presets import load_preset
 
@@ -25,6 +27,9 @@ def app(audio_cfg, tmp_path, monkeypatch):
     application.dirty = False
     application._stop_play()
     application.renderer.shutdown(wait=15)  # que ningún trabajo de esta prueba siga vivo en la siguiente
+    from musicviz.gui.dnd import disable_file_drop
+
+    disable_file_drop(application)
     application.destroy()
 
 
@@ -196,6 +201,9 @@ def test_gui_render_and_cancel(app, tmp_path, monkeypatch):
     from tkinter import messagebox
 
     monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    statuses = []
+    orig = app._set_status
+    monkeypatch.setattr(app, "_set_status", lambda t: (statuses.append(t), orig(t)))
     assert _pump(app, lambda: app._features is not None)
     app.r_duration.set("3")
     app.r_scale.set("0.5")
@@ -204,7 +212,8 @@ def test_gui_render_and_cancel(app, tmp_path, monkeypatch):
     assert _pump(app, lambda: app.progress["value"] >= 10, timeout=60)
     app._cancel_render()
     assert _pump(app, lambda: not app._rendering, timeout=60)
-    assert "cancelado" in app.status_var.get().lower()
+    # la barra de estado la comparten otros trabajos (la vista previa): se mira el historial de mensajes
+    assert any("cancelado" in s.lower() for s in statuses), statuses[-5:]
     assert not (tmp_path / "out.mp4").exists()
 
     # render corto completo
@@ -538,6 +547,7 @@ def test_gui_new_from_template_dialog(app, tmp_path, monkeypatch):
     assert app.output_var.get().endswith("Tema Y_monstercat.mp4")
 
 
+@pytest.mark.dnd
 def test_gui_drag_and_drop(app, tmp_path, monkeypatch):
     import shutil
 
