@@ -14,9 +14,9 @@ audio:
   # vecinas se suavizan para que se mueva como una ola en vez de en dientes de sierra.
   fmin: 30
   fmax: 4000
-  spatial_smoothing: 2.2
+  spatial_smoothing: 3.0
   tilt: 0.4
-  smoothing: {attack: 0.8, release: 0.15}
+  smoothing: {attack: 0.7, release: 0.11}
   gamma: 0.9
 background:
   type: radial
