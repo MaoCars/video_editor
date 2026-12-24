@@ -110,3 +110,21 @@ def test_cli_init_with_template(images, song, tmp_path):
     assert any("Otra" in layer.text for layer in p.layers if layer.type == "text")
     bad = CliRunner().invoke(app, ["init", str(tmp_path / "x.yaml"), "--audio", song, "--preset", "minimal", "--logo", images["logo"]])
     assert bad.exit_code == 1 and "plantillas" in bad.output.lower()
+
+
+def test_trap_nation_spectrum_is_bass_focused_and_smooth(tmp_path):
+    """El aro de Trap Nation reacciona sobre todo a graves y medios y se mueve suave (como en los videos del canal)."""
+    import numpy as np
+
+    from musicviz.audio.analysis import analyze
+    from musicviz.presets import load_preset
+    from tests.conftest import synth_track
+
+    p = load_preset("trap_nation", "x.wav")
+    assert p.audio.fmax <= 5000 and p.audio.spatial_smoothing >= 1.5
+    wave = synth_track(duration=6.0)
+    old = p.audio.model_copy(update={"fmin": 35, "fmax": 14000, "spatial_smoothing": 0.8, "tilt": 0.7})
+    new_s = analyze(p.audio, fps=60.0, waveform=wave, sr=22050).spectrum
+    old_s = analyze(old, fps=60.0, waveform=wave, sr=22050).spectrum
+    jag = lambda s: np.abs(np.diff(s, axis=1)).mean()  # noqa: E731 - "dientes" entre barras vecinas
+    assert jag(new_s) < 0.7 * jag(old_s)

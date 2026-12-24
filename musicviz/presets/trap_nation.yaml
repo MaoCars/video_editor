@@ -10,9 +10,13 @@ output:
 audio:
   file: "{audio}"
   bands: 96
-  fmin: 35
-  fmax: 14000
-  smoothing: {attack: 0.75, release: 0.2}
+  # El aro reacciona sobre todo a graves y medios (sub, bombo, 808, voces), no a los platos, y las barras
+  # vecinas se suavizan para que se mueva como una ola en vez de en dientes de sierra.
+  fmin: 30
+  fmax: 4000
+  spatial_smoothing: 2.2
+  tilt: 0.4
+  smoothing: {attack: 0.8, release: 0.15}
   gamma: 0.9
 background:
   type: radial
