@@ -78,7 +78,10 @@ def test_gui_loads_previews_and_edits(app, tmp_path):
 
     app.update()
     cl = find_colorlist(app.layers_form.inner)
-    assert cl is not None and len(cl.get()) >= 2
+    assert cl is not None and len(cl.get()) >= 1
+    if len(cl.get()) < 2:  # las ondas de Trap Nation son de un solo color: añadir otro para probar a quitarlo
+        cl._emit(cl.get() + ["#00ff00"])
+        assert app.project.layers[1].colors[-1] == "#00ff00"
     n = len(cl.get())
     cl._remove(0)
     assert len(app.project.layers[1].colors) == n - 1
@@ -91,6 +94,7 @@ def test_gui_loads_previews_and_edits(app, tmp_path):
     assert app.project.layers[1].colors == ["palette"]
 
     # timeline: saltar, seleccionar, arrastrar bordes y mover
+    TI = next(i for i, layer in enumerate(app.project.layers) if layer.type == "text")  # capa de texto del preset
     from types import SimpleNamespace
 
     tl = app.timeline
@@ -100,24 +104,24 @@ def test_gui_loads_previews_and_edits(app, tmp_path):
     tl._on_press(SimpleNamespace(x=x_mid, y=5))
     tl._on_release(SimpleNamespace(x=x_mid, y=5))
     assert abs(app.time_var.get() - tl.duration / 2) < 0.1
-    row_y = 18 + 46 + 16 + 20 * 2 + 10  # tercera fila (texto)
-    app.project.layers[2] = app.project.layers[2].model_copy(update={"start": 1.0, "end": 4.0})
+    row_y = 18 + 46 + 16 + 20 * TI + 10  # fila del texto
+    app.project.layers[TI] = app.project.layers[TI].model_copy(update={"start": 1.0, "end": 4.0})
     app._refresh_timeline()
     xa = tl._t2x(4.0)
     tl._on_press(SimpleNamespace(x=xa, y=row_y))  # borde final
-    assert tl._drag and tl._drag["what"] == "edge_end" and tl.selected == ("layers", 2)
+    assert tl._drag and tl._drag["what"] == "edge_end" and tl.selected == ("layers", TI)
     tl._on_drag(SimpleNamespace(x=tl._t2x(5.0), y=row_y))
     tl._on_release(SimpleNamespace(x=tl._t2x(5.0), y=row_y))
-    assert abs(app.project.layers[2].end - 5.0) < 0.1
+    assert abs(app.project.layers[TI].end - 5.0) < 0.1
     xm = tl._t2x(3.0)
     tl._on_press(SimpleNamespace(x=xm, y=row_y))  # mover
     tl._on_drag(SimpleNamespace(x=tl._t2x(3.5), y=row_y))
     tl._on_release(SimpleNamespace(x=tl._t2x(3.5), y=row_y))
-    assert abs(app.project.layers[2].start - 1.5) < 0.1 and abs(app.project.layers[2].end - 5.5) < 0.1
+    assert abs(app.project.layers[TI].start - 1.5) < 0.1 and abs(app.project.layers[TI].end - 5.5) < 0.1
     # keyframes: añadir sin diálogo (directo al modelo), sub-fila en la timeline, mover y borrar
     from musicviz.config import PointKey, ScalarKey
 
-    app._set_keys(2, "opacity", [ScalarKey(time=1.0, value=1.0), ScalarKey(time=3.0, value=0.2)])
+    app._set_keys(TI, "opacity", [ScalarKey(time=1.0, value=1.0), ScalarKey(time=3.0, value=0.2)])
     app.update()
     key_rows = [r for r in tl._rows if r["kind"] == "keys"]
     assert len(key_rows) == 1 and key_rows[0]["prop"] == "opacity"
@@ -128,10 +132,10 @@ def test_gui_loads_previews_and_edits(app, tmp_path):
     tl._on_press(SimpleNamespace(x=kx, y=ky))
     tl._on_drag(SimpleNamespace(x=tl._t2x(4.0), y=ky))
     tl._on_release(SimpleNamespace(x=tl._t2x(4.0), y=ky))
-    assert abs(app.project.layers[2].opacity_keys[1].time - 4.0) < 0.1
+    assert abs(app.project.layers[TI].opacity_keys[1].time - 4.0) < 0.1
     tl._on_right(SimpleNamespace(x=tl._t2x(4.0), y=ky))
-    assert len(app.project.layers[2].opacity_keys) == 1
-    assert app.project.layers[2].opacity_keys[0].time == 1.0
+    assert len(app.project.layers[TI].opacity_keys) == 1
+    assert app.project.layers[TI].opacity_keys[0].time == 1.0
     tl._on_wheel(SimpleNamespace(x=x_mid, y=row_y, delta=120, num=None))  # zoom
     assert tl.view1 - tl.view0 < tl.duration
     app.timeline_visible.set(False)
@@ -143,26 +147,26 @@ def test_gui_loads_previews_and_edits(app, tmp_path):
     app.update()
     assert app._disp is not None
     ox, oy, dw, dh = app._disp
-    txt = app.project.layers[2]
+    txt = app.project.layers[TI]
     assert txt.position == (0.5, 0.9) and not txt.position_keys
     x, y = ox + 0.5 * dw, oy + 0.9 * dh
     app._pv_press(SimpleNamespace(x=x, y=y, state=0))
-    assert app._sel_layer == 2 and app._pdrag and app._pdrag["kind"] == "layer"
+    assert app._sel_layer == TI and app._pdrag and app._pdrag["kind"] == "layer"
     app._pv_drag(SimpleNamespace(x=x, y=y - 0.4 * dh))
     app._pv_release(SimpleNamespace(x=x, y=y - 0.4 * dh))
-    assert abs(app.project.layers[2].position[1] - 0.5) < 0.02 and abs(app.project.layers[2].position[0] - 0.5) < 0.01
-    size0 = app.project.layers[2].size
+    assert abs(app.project.layers[TI].position[1] - 0.5) < 0.02 and abs(app.project.layers[TI].position[0] - 0.5) < 0.01
+    size0 = app.project.layers[TI].size
     app._pv_wheel(SimpleNamespace(delta=120, num=None))
-    assert app.project.layers[2].size > size0
+    assert app.project.layers[TI].size > size0
     app._pv_arrow(SimpleNamespace(keysym="Right", state=1))
-    assert app.project.layers[2].position[0] > 0.5
+    assert app.project.layers[TI].position[0] > 0.5
     # con keyframes de posición, arrastrar crea/actualiza el keyframe del instante actual
-    app._set_keys(2, "position", [PointKey(time=0.0, value=(0.5, 0.5))])
+    app._set_keys(TI, "position", [PointKey(time=0.0, value=(0.5, 0.5))])
     app.time_var.set(2.0)
     app._pv_press(SimpleNamespace(x=ox + 0.5 * dw, y=oy + 0.5 * dh, state=0))
     app._pv_drag(SimpleNamespace(x=ox + 0.8 * dw, y=oy + 0.5 * dh))
     app._pv_release(SimpleNamespace(x=ox + 0.8 * dw, y=oy + 0.5 * dh))
-    keys = app.project.layers[2].position_keys
+    keys = app.project.layers[TI].position_keys
     assert len(keys) == 2 and abs(keys[1].time - 2.0) < 0.01 and abs(keys[1].value[0] - 0.8) < 0.02
     # clic en zona vacía selecciona el fondo; rueda = zoom del fondo
     app._pv_press(SimpleNamespace(x=ox + 0.03 * dw, y=oy + 0.03 * dh, state=0))

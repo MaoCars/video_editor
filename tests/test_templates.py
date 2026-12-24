@@ -67,8 +67,10 @@ def test_every_template_places_logo_background_and_names(key, images, song):
 
 def test_template_colors_follow_the_logo(images, song):
     p = make_from_template("trap_nation", song, logo=images["logo"])
-    circle = next(layer for layer in p.layers if layer.type == "circle")
-    assert circle.colors == palette_from_image(images["logo"])
+    waves = [layer for layer in p.layers if layer.type == "circle"]
+    cols = palette_from_image(images["logo"])
+    assert [w.colors for w in waves[:-1]] == [[cols[0]], [cols[1]]]  # las ondas de color, con los del logo
+    assert waves[-1].colors == ["#ffffff"]  # la delantera sigue blanca
     plain = make_from_template("trap_nation", song, logo=images["logo"], match_colors=False)
     bw = make_from_template("trap_nation", song, logo=images["bw"])
     default = next(layer for layer in make_from_template("trap_nation", song).layers if layer.type == "circle").colors
@@ -128,3 +130,16 @@ def test_trap_nation_spectrum_is_bass_focused_and_smooth(tmp_path):
     old_s = analyze(old, fps=60.0, waveform=wave, sr=22050).spectrum
     jag = lambda s: np.abs(np.diff(s, axis=1)).mean()  # noqa: E731 - "dientes" entre barras vecinas
     assert jag(new_s) < 0.7 * jag(old_s)
+
+
+def test_trap_nation_uses_layered_continuous_waves():
+    """Trap Nation no usa barras: varias ondas continuas superpuestas, la blanca delante y más corta."""
+    from musicviz.presets import load_preset
+
+    p = load_preset("trap_nation", "x.wav")
+    waves = [layer for layer in p.layers if layer.type == "circle"]
+    assert len(waves) >= 3 and all(w.style == "filled" and w.mirror for w in waves)
+    lengths = [w.length for w in waves]
+    assert lengths == sorted(lengths, reverse=True) and max(lengths) <= 0.2  # de atrás (más larga) a delante
+    assert waves[-1].colors == ["#ffffff"]
+    assert len({w.pulse for w in waves}) == 1 and len({w.radius for w in waves}) == 1  # laten juntas

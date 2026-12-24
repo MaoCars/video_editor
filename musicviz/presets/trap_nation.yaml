@@ -1,4 +1,4 @@
-# Estilo Trap Nation: círculo central con barras radiales simétricas, pulso con el bass,
+# Estilo Trap Nation: onda circular continua en capas de color, simétrica, que late con el bombo,
 # partículas que explotan en cada golpe, bloom intenso y shake sutil.
 name: trap_nation
 output:
@@ -15,9 +15,9 @@ audio:
   fmin: 30
   fmax: 4000
   spatial_smoothing: 3.0
-  tilt: 0.4
+  tilt: 0.25
   smoothing: {attack: 0.7, release: 0.11}
-  gamma: 0.9
+  gamma: 1.6  # más contraste: las bandas flojas bajan y se marcan los picos de la onda
 background:
   type: radial
   colors: ["#1b0a2e", "#05030a"]
@@ -39,22 +39,49 @@ layers:
     lifetime: 1.8
     colors: ["#ff2a6d", "#ffb347", "#ffffff"]
     glow: 0.6
+  # Onda continua en tres capas superpuestas (como en Trap Nation): dos de color detrás, una blanca delante.
+  # Todas laten igual con el bombo; cada capa delantera es un poco más corta para que se vean las de atrás.
   - type: circle
+    name: onda_fondo
     radius: 0.21
-    length: 0.26
-    thickness: 5
+    length: 0.2
     mirror: true
-    style: bars
-    colors: ["#ff2a6d", "#ff7a00", "#ffd166"]
-    gradient: angle
+    style: filled
+    colors: ["#ff2a6d"]
+    pulse: 0.14
+    pulse_trigger: kick
+    ring: false
+    glow: 0.3
+    glow_radius: 28
+    opacity: 0.95
+  - type: circle
+    name: onda_media
+    radius: 0.21
+    length: 0.15
+    mirror: true
+    style: filled
+    colors: ["#ff7a00"]
+    pulse: 0.14
+    pulse_trigger: kick
+    ring: false
+    glow: 0.12
+    glow_radius: 18
+    opacity: 0.95
+  - type: circle
+    name: onda_frente
+    radius: 0.21
+    length: 0.085
+    mirror: true
+    style: filled
+    colors: ["#ffffff"]
     pulse: 0.14
     pulse_trigger: kick
     ring: true
+    ring_color: "#ffffff"
     ring_thickness: 3
-    rings: 2
-    ring_spread: 0.07
-    glow: 0.8
-    glow_radius: 30
+    glow: 0.05
+    glow_radius: 10
+    opacity: 0.92
   - type: text
     text: "ARTISTA - TÍTULO"
     size: 0.045
@@ -67,8 +94,8 @@ layers:
 effects:
   - type: bloom
     radius: 36
-    threshold: 0.5
-    strength: 0.9
+    threshold: 0.7  # brillo suave: las capas de color de la onda no se queman a blanco
+    strength: 0.5
   - type: shake
     trigger: kick
     amount: 10

@@ -127,22 +127,24 @@ def _layers_of(project: ProjectConfig, kind: str) -> list[int]:
 
 # ---------------------------------------------------------------- estilos
 def _trap_nation(inp: TemplateInputs, p: ProjectConfig) -> None:
-    circle_i = _layers_of(p, "circle")[0]
-    circle = p.layers[circle_i]
+    circles = _layers_of(p, "circle")  # ondas de atrás hacia delante; la última es la blanca
+    circle = p.layers[circles[0]]
     cols = _colors(inp)
     if cols:
-        p.layers[circle_i] = circle.model_copy(update={"colors": cols})
+        # las ondas de color toman los colores del logo; la delantera sigue blanca
+        for k, i in enumerate(circles[:-1] if len(circles) > 1 else circles):
+            p.layers[i] = p.layers[i].model_copy(update={"colors": [cols[k % len(cols)]]})
         for i in _layers_of(p, "particles"):
             p.layers[i] = p.layers[i].model_copy(update={"colors": cols + ["#ffffff"]})
     if inp.background:
         # fondo difuminado y oscurecido que late y vibra con el bombo; el zoom evita ver los bordes al vibrar
         _background_image(p, inp.background, blur=4, darken=0.35, zoom=1.08, pulse=0.04, shake=8, shake_rotation=0.6, react=0.15)
     if inp.logo:
-        # logo redondo dentro del aro, latiendo igual que el círculo
-        logo = ImageLayer(type="image", name="logo", file=inp.logo, shape="circle", size=round(2 * circle.radius * 0.95, 3),
+        # logo redondo dentro del aro, encima de las ondas y latiendo igual que ellas
+        logo = ImageLayer(type="image", name="logo", file=inp.logo, shape="circle", size=round(2 * circle.radius * 0.97, 3),
                           position=circle.position, pulse=circle.pulse, pulse_trigger=circle.pulse_trigger, shadow=0.45, shadow_blur=40,
                           shadow_offset=(0.0, 0.0))
-        p.layers.insert(circle_i + 1, logo)
+        p.layers.insert(circles[-1] + 1, logo)
     for i in _layers_of(p, "text"):
         p.layers[i] = p.layers[i].model_copy(update={"text": _caption(inp), "uppercase": True})
 
