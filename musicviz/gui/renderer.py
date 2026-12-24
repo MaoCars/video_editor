@@ -68,8 +68,11 @@ class RenderService:
             self._gpu.release()
             self._gpu = None
 
-    def shutdown(self) -> None:
+    def shutdown(self, wait: float = 0.0) -> None:
+        """Pide al hilo de render que termine; con `wait` espera hasta ese número de segundos a que lo haga."""
         self._stop.set()
+        if wait > 0 and threading.current_thread() is not self._thread:
+            self._thread.join(wait)
 
     # ------------------------------------------------------------------ recursos (sólo desde el hilo de render)
     def features_for(self, project: ProjectConfig, on_analyzing: Optional[Callable[[], None]] = None, on_ready: Optional[Callable[[AudioFeatures], None]] = None) -> AudioFeatures:

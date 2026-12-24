@@ -24,6 +24,7 @@ def app(audio_cfg, tmp_path, monkeypatch):
     yield application
     application.dirty = False
     application._stop_play()
+    application.renderer.shutdown(wait=15)  # que ningún trabajo de esta prueba siga vivo en la siguiente
     application.destroy()
 
 
@@ -285,6 +286,7 @@ def test_gui_offers_recovery_on_start(audio_cfg, tmp_path, monkeypatch):
     finally:
         app.dirty = False
         app._stop_play()
+        app.renderer.shutdown(wait=15)
         app.destroy()
     assert autosave.pending() is not None  # sigue ahí hasta que se guarde o se cierre limpiamente
 
@@ -307,6 +309,8 @@ def test_gui_ab_loop_playback(app):
     assert app.timeline.loop == (0.5, 1.0)
     app.time_var.set(2.5)  # fuera del tramo: la reproducción empieza en A
     app._start_play()
+    # esperar al primer frame (en una máquina lenta, preparar la escena tarda) y luego observar 1.6 s
+    assert _pump(app, lambda: float(app.time_var.get()) != 2.5, timeout=60), app.status_var.get()
     deadline = time.time() + 1.6
     seen = []
     while time.time() < deadline:
@@ -626,6 +630,7 @@ def test_gui_remembers_window_size(audio_cfg, tmp_path, monkeypatch):
     w, h = app.winfo_width(), app.winfo_height()
     app._save_window()
     app.dirty = False
+    app.renderer.shutdown(wait=15)
     app.destroy()
     assert load_settings()["window_geometry"].startswith(f"{w}x{h}")
     app2 = App(str(path))
@@ -638,4 +643,32 @@ def test_gui_remembers_window_size(audio_cfg, tmp_path, monkeypatch):
         assert abs(app2.winfo_width() - want_w) <= 2 and abs(app2.winfo_height() - want_h) <= 2
     finally:
         app2.dirty = False
+        app2.renderer.shutdown(wait=15)
         app2.destroy()
+
+
+def test_gui_stop_before_scene_ready_never_starts_audio(app, monkeypatch):
+    """Regresión: detener la reproducción mientras se prepara la escena no debe arrancar el sonido después."""
+    from musicviz.audio import playback
+
+    fake = _FakeSD()
+    monkeypatch.setattr(playback, "load_sounddevice", lambda: fake)
+    assert _pump(app, lambda: app._features is not None)
+    svc = app.renderer
+    original = svc.scene_for
+    entered = []
+
+    def slow_scene_for(project, scale):
+        entered.append(1)
+        time.sleep(0.6)  # como una escena pesada en una máquina lenta
+        return original(project, scale)
+
+    monkeypatch.setattr(svc, "scene_for", slow_scene_for)
+    app._start_play()
+    assert _pump(app, lambda: bool(entered), timeout=20)
+    app._stop_play()  # el usuario detiene antes de que la escena esté lista
+    deadline = time.time() + 2.0
+    while time.time() < deadline:
+        app.update()
+        time.sleep(0.02)
+    assert not any(c[0] == "play" for c in fake.calls), fake.calls

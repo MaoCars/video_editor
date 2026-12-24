@@ -1823,6 +1823,8 @@ class App(tk.Tk):
         try:
             feats = self._service_features(svc, project)
             scene = svc.scene_for(project, scale)
+            if not self._playing:  # se detuvo mientras se preparaba la escena: no arrancar el sonido
+                return
             from ..audio import playback
 
             audio_ok = False
