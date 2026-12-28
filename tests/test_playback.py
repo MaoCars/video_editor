@@ -156,7 +156,7 @@ def test_buffer_stays_small_for_long_files(tmp_path, monkeypatch):
     fake = FakeSD()
     stream = playback.FileStream(fake, shutil.which("ffmpeg"), path, max_buffer=0.5)
     try:
-        time.sleep(0.5)
+        time.sleep(1.5)  # más que el plazo de espera del lector: antes, al vencer, seguía leyendo
         assert len(stream._buf) <= int(0.5 * SR44) * 8 + (1 << 16)
     finally:
         stream.close()

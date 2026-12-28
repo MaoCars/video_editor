@@ -102,7 +102,10 @@ class FileStream:
             out = self._proc.stdout
             while True:
                 with self._cond:
-                    self._cond.wait_for(lambda: self._closed or len(self._buf) < self._max, timeout=0.5)
+                    # esperar (sin límite de tiempo) a que la tarjeta consuma: con wait_for(timeout=...) se seguía
+                    # leyendo al vencer el plazo y el colchón crecía 64 KB cada medio segundo si nadie consumía
+                    while not self._closed and len(self._buf) >= self._max:
+                        self._cond.wait(0.5)
                     if self._closed:
                         return
                 data = out.read(1 << 16)

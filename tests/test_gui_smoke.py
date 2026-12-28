@@ -596,7 +596,9 @@ def test_gui_batch_render(app, tmp_path, monkeypatch):
 
     if shutil.which("ffmpeg") is None:
         pytest.skip("ffmpeg no disponible")
-    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: False)
+    dialogs = []
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: dialogs.append(a) or False)
+    monkeypatch.setattr(messagebox, "showwarning", lambda *a, **k: dialogs.append(a))
     songs = []
     for name in ("A - Uno.wav", "B - Dos.wav"):
         shutil.copy(app.project.audio.file, tmp_path / name)
@@ -612,7 +614,8 @@ def test_gui_batch_render(app, tmp_path, monkeypatch):
     assert _pump(app, lambda: not app._rendering, timeout=180)
     assert all(Path(j.output).is_file() for j in jobs)
     # la barra de estado la comparten otros trabajos (la vista previa): se comprueban los mensajes del lote
-    assert any(s.startswith("Video 2/2") for s in statuses) and any("2 videos listos" in s for s in statuses)
+    # (si falla, el mensaje incluye el resumen del lote con el error de cada canción)
+    assert any(s.startswith("Video 2/2") for s in statuses) and any("2 videos listos" in s for s in statuses), (statuses[-6:], dialogs)
 
 
 def test_gui_remembers_window_size(audio_cfg, tmp_path, monkeypatch):
