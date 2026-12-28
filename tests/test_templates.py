@@ -143,3 +143,22 @@ def test_trap_nation_uses_layered_continuous_waves():
     assert lengths == sorted(lengths, reverse=True) and max(lengths) <= 0.2  # de atrás (más larga) a delante
     assert waves[-1].colors == ["#ffffff"]
     assert len({w.pulse for w in waves}) == 1 and len({w.radius for w in waves}) == 1  # laten juntas
+
+
+@pytest.mark.parametrize("style", ["ncs", "monstercat", "trap_nation"])
+def test_style_spectrum_is_smooth_and_follows_the_kick(style, tmp_path):
+    """Calibración de los estilos: la forma no tiene dientes de sierra ni tiembla, y late con el bombo."""
+    import numpy as np
+    import soundfile as sf
+
+    from musicviz.audio.analysis import analyze
+    from musicviz.presets import load_preset
+    from tests.conftest import synth_track
+
+    path = tmp_path / "beat.wav"
+    sf.write(path, synth_track(duration=6.0), 22050)
+    p = load_preset(style, str(path))
+    f = analyze(p.audio, fps=30.0)
+    sp = f.spectrum
+    assert np.abs(np.diff(sp, axis=1)).mean() < 0.018, "dientes entre bandas vecinas"
+    assert np.corrcoef(sp.mean(1), f.kick)[0, 1] > 0.3, "no sigue al bombo"

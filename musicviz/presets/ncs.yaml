@@ -10,9 +10,15 @@ output:
 audio:
   file: "{audio}"
   bands: 128
-  fmin: 40
-  fmax: 15000
-  smoothing: {attack: 0.7, release: 0.22}
+  # Calibrado midiendo con un beat house y uno trap: el aro muestra de 30 Hz a 6 kHz (por encima casi no hay
+  # energía y se veían dientes), bandas vecinas suavizadas para una onda sin picos sueltos, subida rápida con
+  # el bombo, caída suave y más contraste.
+  fmin: 30
+  fmax: 6000
+  smoothing: {attack: 0.75, release: 0.13}
+  spatial_smoothing: 2.5
+  tilt: 0.35
+  gamma: 1.4
 background:
   type: gradient
   colors: ["#031b2e", "#0a3d62", "#120c3a"]
