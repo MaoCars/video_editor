@@ -83,8 +83,9 @@ class ScreenBlit:
 class _Audio:
     """Reproducción de audio opcional (sounddevice) sincronizada por posición."""
 
-    def __init__(self, features: AudioFeatures):
+    def __init__(self, features: AudioFeatures, audio_cfg=None):
         self.features = features
+        self.audio_cfg = audio_cfg  # con él suena el archivo original en estéreo
         self.ok = False
         try:
             from ..audio.playback import load_sounddevice
@@ -102,18 +103,21 @@ class _Audio:
     def play_from(self, t: float) -> None:
         if not self.ok:
             return
+        from ..audio import playback
+
         try:
-            start = int(max(t, 0.0) * self.features.sr)
-            self.sd.play(self.features.waveform[start:], self.features.sr)
+            if self.audio_cfg is not None:
+                playback.play_audio(self.audio_cfg, t, waveform=self.features.waveform, sr=self.features.sr)
+            else:
+                playback.play(self.features.waveform, self.features.sr, t)
         except Exception:  # noqa: BLE001
             self.ok = False
 
     def stop(self) -> None:
         if self.sd is not None:
-            try:
-                self.sd.stop()
-            except Exception:  # noqa: BLE001
-                pass
+            from ..audio import playback
+
+            playback.stop(self.sd)
 
 
 def window_size(width: int, height: int, screen_w: int, screen_h: int, margin: float = 0.9) -> tuple[int, int]:
@@ -161,7 +165,7 @@ def run_player(
             gl = moderngl.create_context(require=330)
         scene = GpuScene(project, features, w, h, ctx=gl)
         blit = ScreenBlit(gl, scene)
-        audio = _Audio(features) if with_audio else None
+        audio = _Audio(features, project.audio) if with_audio else None
         fps = features.fps
         state = {"t0": 0.0, "wall": 0.0, "paused": False, "fullscreen": False, "restore": (0, 0, ww, wh), "seek": None}
 
@@ -175,6 +179,7 @@ def run_player(
                 audio.stop()
                 if not state["paused"] and resume_audio:
                     audio.play_from(t)
+                    state["wall"] = time.perf_counter()  # el sonido arranca tras un pequeño colchón: el reloj también
 
         def toggle_pause() -> None:
             t = media_time()

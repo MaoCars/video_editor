@@ -2,6 +2,7 @@
 (en Linux ejecuta `xvfb-run -a pytest`)."""
 import time
 
+import numpy as np
 import pytest
 
 tk = pytest.importorskip("tkinter")
@@ -347,22 +348,7 @@ def test_eta_text():
     assert "quedan 0:10" in txt and "0.17x" in txt
 
 
-class _FakeSD:
-    """Sustituto de sounddevice que registra lo que se reproduce."""
-
-    __version__ = "fake"
-
-    def __init__(self):
-        self.calls = []
-
-    def play(self, data, sr):
-        self.calls.append(("play", len(data), sr))
-
-    def stop(self):
-        self.calls.append(("stop",))
-
-    def query_devices(self, kind=None):
-        return {"name": "Altavoces de prueba"}
+from tests.fake_audio import FakeSD as _FakeSD  # noqa: E402
 
 
 def test_gui_playback_sends_song_to_audio_output(app, monkeypatch):
@@ -375,10 +361,16 @@ def test_gui_playback_sends_song_to_audio_output(app, monkeypatch):
     feats = app._features
     app.time_var.set(1.0)
     app._start_play()
-    assert _pump(app, lambda: any(c[0] == "play" for c in fake.calls), timeout=20), app.status_var.get()
-    play = next(c for c in fake.calls if c[0] == "play")
-    assert play[2] == feats.sr
-    assert abs(play[1] - (len(feats.waveform) - int(1.0 * feats.sr))) <= 1  # empieza en el segundo 1
+    assert _pump(app, lambda: bool(fake.streams), timeout=20), app.status_var.get()
+    assert fake.calls[-1] == ("stream", 44100, 2)  # el archivo original, en estéreo
+    from musicviz.audio import playback as pb
+
+    got = fake.streams[-1].pull(owner=pb._current)
+    # empieza en el segundo 1 y llega hasta el final de la canción
+    assert abs(len(got) - (feats.duration - 1.0) * 44100) <= 1024 + 1
+    ref = feats.waveform[int(1.0 * feats.sr):]
+    n = min(len(ref), len(got)) - 100
+    assert np.corrcoef(got[:n, 0], ref[:n])[0, 1] > 0.99
     app._stop_play()
     assert fake.calls[-1] == ("stop",)
     assert "sin audio" not in app.status_var.get().lower()
@@ -389,6 +381,9 @@ def test_gui_playback_reports_missing_audio_device(app, monkeypatch):
 
     class NoDevice(_FakeSD):
         def play(self, data, sr):
+            raise RuntimeError("Error opening OutputStream: Invalid device")
+
+        def OutputStream(self, *a, **k):  # noqa: N802
             raise RuntimeError("Error opening OutputStream: Invalid device")
 
     monkeypatch.setattr(playback, "load_sounddevice", lambda: NoDevice())
@@ -681,7 +676,7 @@ def test_gui_stop_before_scene_ready_never_starts_audio(app, monkeypatch):
     while time.time() < deadline:
         app.update()
         time.sleep(0.02)
-    assert not any(c[0] == "play" for c in fake.calls), fake.calls
+    assert not any(c[0] in ("play", "stream") for c in fake.calls), fake.calls
 
 
 def test_gui_analysis_progress_and_cancel(app, tmp_path, monkeypatch):

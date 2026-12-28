@@ -1839,7 +1839,7 @@ class App(tk.Tk):
             audio_ok = False
             sd = None
             try:
-                sd = playback.play(feats.waveform, feats.sr, start)
+                sd = playback.play_audio(project.audio, start, waveform=feats.waveform, sr=feats.sr)
                 audio_ok = True
             except Exception as exc:  # noqa: BLE001 - sin audio se sigue reproduciendo la imagen
                 sd = None
@@ -1850,13 +1850,14 @@ class App(tk.Tk):
             while self._playing:
                 t = start + (time.perf_counter() - t0)
                 if loop is not None and t >= loop[1]:
-                    start, t0, t = loop[0], time.perf_counter(), loop[0]
+                    start, t = loop[0], loop[0]
                     last_frame = -1
                     if sd is not None:
                         try:
-                            playback.play(feats.waveform, feats.sr, start)
+                            playback.play_audio(project.audio, start, waveform=feats.waveform, sr=feats.sr)
                         except Exception:  # noqa: BLE001
                             pass
+                    t0 = time.perf_counter()  # después de arrancar el sonido, para que imagen y audio vayan juntos
                 if t >= feats.duration:
                     break
                 idx = int(t * feats.fps)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
@@ -20,6 +21,13 @@ def bundled_dirs() -> list[Path]:
     root = Path(__file__).resolve().parents[2]
     dirs += [root / "bin", root / "ffmpeg"]
     return dirs
+
+
+def no_console() -> dict:
+    """Argumentos de subprocess que, en Windows, evitan que se abra una ventana de consola negra al lanzar
+    ffmpeg desde la app con ventana (que no tiene consola propia). En otros sistemas no hace nada."""
+    flag = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return {"creationflags": flag} if os.name == "nt" and flag else {}
 
 
 def find_tool(name: str) -> Optional[str]:
