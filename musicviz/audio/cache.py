@@ -72,7 +72,10 @@ def store(cfg: AudioConfig, fps: float, sr: int, features: AudioFeatures) -> Non
         d.mkdir(parents=True, exist_ok=True)
         meta = {"sr": features.sr, "fps": features.fps, "n_frames": features.n_frames, "duration": features.duration, "bpm": features.bpm}
         arrays = {name: getattr(features, name) for name in _ARRAYS}
-        wave16 = np.clip(features.waveform * 32767.0, -32768, 32767).astype(np.int16)
+        wave16 = np.empty(len(features.waveform), np.int16)  # por bloques: sin una copia float32 entera de la señal
+        step = 1 << 20
+        for i in range(0, len(wave16), step):
+            wave16[i:i + step] = np.clip(features.waveform[i:i + step] * 32767.0, -32768, 32767)
         tmp = d / f"{key}.tmp.npz"
         np.savez(tmp, meta=np.array(json.dumps(meta)), waveform=wave16, **arrays)
         tmp.replace(d / f"{key}.npz")

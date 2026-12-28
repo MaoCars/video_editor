@@ -229,8 +229,9 @@ def output_size(project: ProjectConfig, scale: float = 1.0) -> tuple[int, int]:
     return max(w - w % 2, 2), max(h - h % 2, 2)
 
 
-def analyze_project(project: ProjectConfig, use_cache: bool = True) -> AudioFeatures:
-    """Analiza el audio del proyecto, reutilizando la caché en disco si el archivo y los parámetros no cambiaron."""
+def analyze_project(project: ProjectConfig, use_cache: bool = True, *, progress=None, cancel=None) -> AudioFeatures:
+    """Analiza el audio del proyecto, reutilizando la caché en disco si el archivo y los parámetros no cambiaron.
+    `progress(fracción)` y `cancel` (threading.Event) se pasan al análisis; con la caché no se usan."""
     from ..audio import cache
     from ..audio.analysis import DEFAULT_SR
 
@@ -239,7 +240,7 @@ def analyze_project(project: ProjectConfig, use_cache: bool = True) -> AudioFeat
         cached = cache.load(project.audio, fps, DEFAULT_SR)
         if cached is not None:
             return cached
-    features = analyze(project.audio, fps=fps)
+    features = analyze(project.audio, fps=fps, progress=progress, cancel=cancel)
     if use_cache:
         cache.store(project.audio, fps, DEFAULT_SR, features)
     return features

@@ -682,3 +682,51 @@ def test_gui_stop_before_scene_ready_never_starts_audio(app, monkeypatch):
         app.update()
         time.sleep(0.02)
     assert not any(c[0] == "play" for c in fake.calls), fake.calls
+
+
+def test_gui_analysis_progress_and_cancel(app, tmp_path, monkeypatch):
+    """El análisis muestra el porcentaje; ✖ Cancelar lo detiene y ese audio no se reanaliza solo hasta pulsar Reproducir."""
+    import shutil
+
+    from musicviz.audio.analysis import AnalysisCancelled
+    from musicviz.gui import renderer as renderer_mod
+
+    assert _pump(app, lambda: app._features is not None)
+    real = renderer_mod.analyze_project
+    calls = []
+
+    def slow_analyze(project, use_cache=True, *, progress=None, cancel=None):
+        calls.append(1)
+        for i in range(200):  # como una mezcla larga: avanza despacio y mira si se canceló
+            if cancel is not None and cancel.is_set():
+                raise AnalysisCancelled("Análisis cancelado")
+            if progress:
+                progress(i / 200)
+            time.sleep(0.01)
+        return real(project, use_cache=use_cache)
+
+    monkeypatch.setattr(renderer_mod, "analyze_project", slow_analyze)
+    statuses = []
+    orig = app._set_status
+    monkeypatch.setattr(app, "_set_status", lambda t: (statuses.append(t), orig(t)))
+    other = tmp_path / "otra.wav"
+    shutil.copy(app.project.audio.file, other)
+    app.project.audio = app.project.audio.model_copy(update={"file": str(other)})
+    app._request_preview(force=True)
+    assert _pump(app, lambda: app._analyzing and any("%" in s for s in statuses), timeout=30), statuses[-3:]
+    assert str(app.cancel_btn["state"]) == "normal" and app.progress["value"] > 0
+    app._cancel_render()
+    assert _pump(app, lambda: any("Análisis cancelado" in s for s in statuses), timeout=30), statuses[-3:]
+    assert not app._analyzing and str(app.cancel_btn["state"]) == "disabled" and app.progress["value"] == 0
+    # editar no vuelve a lanzar el análisis cancelado
+    n = len(calls)
+    app._request_preview(force=True)
+    for _ in range(20):
+        app.update()
+        time.sleep(0.02)
+    assert len(calls) == n
+    # Reproducir sí: analiza de nuevo y llegan las características
+    app._start_play()
+    assert _pump(app, lambda: len(calls) == n + 1 and not app._analyzing and app.renderer.features is not None
+                 and app.renderer.features.duration > 0, timeout=60), statuses[-3:]
+    app._stop_play()

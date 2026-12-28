@@ -14,6 +14,7 @@ from typing import Any, Callable, Optional
 
 from ..audio.analysis import AudioFeatures
 from ..config import ProjectConfig
+from ..audio.analysis import AnalysisCancelled
 from ..render.engine import PreparedCache, SceneBase, analyze_project, make_scene, output_size, resolve_backend
 
 
@@ -26,6 +27,8 @@ class RenderService:
         self._features: Optional[AudioFeatures] = None
         self._features_key: Optional[str] = None
         self._prepared = PreparedCache()
+        self._analysis_cancel = threading.Event()
+        self._cancelled_key: Optional[str] = None
         self._gpu = None  # GpuResources, creado en el hilo de render la primera vez que hace falta
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="musicviz-render", daemon=True)
@@ -58,6 +61,8 @@ class RenderService:
                 continue
             try:
                 fn(self)
+            except AnalysisCancelled:
+                pass  # el usuario lo canceló: quien pidió el análisis ya lo comunicó
             except Exception as exc:  # noqa: BLE001
                 traceback.print_exc()
                 if self._on_error:
@@ -75,12 +80,33 @@ class RenderService:
             self._thread.join(wait)
 
     # ------------------------------------------------------------------ recursos (sólo desde el hilo de render)
-    def features_for(self, project: ProjectConfig, on_analyzing: Optional[Callable[[], None]] = None, on_ready: Optional[Callable[[AudioFeatures], None]] = None) -> AudioFeatures:
+    def cancel_analysis(self) -> None:
+        """Interrumpe el análisis en curso (desde cualquier hilo). Ese audio no se vuelve a analizar solo
+        hasta que cambie o se llame a retry_analysis()."""
+        self._analysis_cancel.set()
+
+    def retry_analysis(self) -> None:
+        """Permite volver a analizar un audio cuyo análisis se canceló (al pulsar Reproducir o Renderizar)."""
+        self._cancelled_key = None
+
+    def features_for(
+        self, project: ProjectConfig, on_analyzing: Optional[Callable[[], None]] = None,
+        on_ready: Optional[Callable[[AudioFeatures], None]] = None, on_progress: Optional[Callable[[float], None]] = None,
+    ) -> AudioFeatures:
         key = project.audio.model_dump_json() + f"|{project.output.fps}"
         if self._features is None or key != self._features_key:
+            if key == self._cancelled_key:
+                raise AnalysisCancelled("Análisis cancelado")
             if on_analyzing:
                 on_analyzing()
-            self._features = analyze_project(project)
+            self._analysis_cancel.clear()
+            try:
+                feats = analyze_project(project, progress=on_progress, cancel=self._analysis_cancel)
+            except AnalysisCancelled:
+                self._cancelled_key = key
+                raise
+            self._cancelled_key = None
+            self._features = feats
             self._features_key = key
             self._release_scene()
             self._prepared.clear()  # lo preparado depende del audio

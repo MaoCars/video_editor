@@ -134,6 +134,7 @@ def run_batch(
     on_done: Optional[Callable[[BatchResult], None]] = None,
 ) -> BatchSummary:
     """Renderiza los trabajos en orden. Un fallo en una canción no detiene las demás; cancelar detiene el lote."""
+    from .audio.analysis import AnalysisCancelled
     from .render.engine import analyze_project
     from .render.exporter import ExportCancelled, export_video
 
@@ -147,13 +148,13 @@ def run_batch(
         t0 = time.perf_counter()
         try:
             Path(job.output).parent.mkdir(parents=True, exist_ok=True)
-            feats = analyze_project(job.project)
+            feats = analyze_project(job.project, cancel=cancel)
             export_video(
                 job.project, feats, scale=scale, cancel=cancel,
                 progress=(lambda d, t, i=i: progress(i, d, t)) if progress else None,
             )
             result = BatchResult(job, True, time.perf_counter() - t0)
-        except ExportCancelled:
+        except (ExportCancelled, AnalysisCancelled):
             summary.cancelled = True
             break
         except Exception as exc:  # noqa: BLE001 - se informa y se sigue con la siguiente canción

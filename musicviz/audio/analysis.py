@@ -5,7 +5,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 
@@ -13,6 +13,11 @@ from ..config import AudioConfig
 from ..utils.mathx import attack_release, decay_envelope, moving_average, normalize_percentile
 
 DEFAULT_SR = 44100
+CHUNK_FRAMES = 1024  # frames de video por bloque al analizar: la memoria no crece con la duración de la canción
+
+
+class AnalysisCancelled(Exception):
+    """El usuario canceló el análisis del audio."""
 
 
 # --------------------------------------------------------------------------- carga
@@ -24,7 +29,7 @@ def _ffmpeg_path() -> Optional[str]:
     return find_tool("ffmpeg")
 
 
-def load_audio(path: str | Path, sr: int = DEFAULT_SR, start: float = 0.0, duration: Optional[float] = None) -> np.ndarray:
+def load_audio(path: str | Path, sr: int = DEFAULT_SR, start: float = 0.0, duration: Optional[float] = None, cancel=None) -> np.ndarray:
     """Carga cualquier formato soportado por ffmpeg como mono float32 en [-1, 1].
 
     Si ffmpeg no está disponible usa soundfile (wav/flac/ogg/mp3 según libsndfile).
@@ -41,10 +46,26 @@ def load_audio(path: str | Path, sr: int = DEFAULT_SR, start: float = 0.0, durat
         if duration is not None:
             cmd += ["-t", f"{duration:.6f}"]
         cmd += ["-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"]
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-        if proc.returncode != 0 or len(proc.stdout) == 0:
-            raise RuntimeError(f"ffmpeg no pudo decodificar {path.name}: {proc.stderr.decode(errors='ignore').strip()}")
-        return np.frombuffer(proc.stdout, dtype=np.float32).copy()
+        # Se lee a un bytearray (escribible) para que analyze() normalice en el sitio: una sola copia de la señal
+        # en memoria, aunque sea una mezcla de una hora (~635 MB a 44,1 kHz).
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        buf = bytearray()
+        assert proc.stdout is not None and proc.stderr is not None
+        while True:
+            if cancel is not None and cancel.is_set():
+                proc.kill()
+                proc.wait()
+                raise AnalysisCancelled("Análisis cancelado")
+            chunk = proc.stdout.read(1 << 20)
+            if not chunk:
+                break
+            buf += chunk
+        err = proc.stderr.read()
+        proc.wait()
+        if proc.returncode != 0 or len(buf) < 4:
+            raise RuntimeError(f"ffmpeg no pudo decodificar {path.name}: {err.decode(errors='ignore').strip()}")
+        del buf[len(buf) - len(buf) % 4:]
+        return np.frombuffer(buf, dtype=np.float32)
 
     import soundfile as sf  # fallback
 
@@ -190,13 +211,74 @@ def _band_matrix(n_bins: int, sr: int, fft_size: int, n_bands: int, fmin: float,
     return W, centers.astype(np.float32)
 
 
-def _frame_matrix(signal: np.ndarray, n_frames: int, hop: float, fft_size: int) -> np.ndarray:
-    """Devuelve (n_frames, fft_size) con ventanas centradas en i*hop."""
+@dataclass
+class _SpectralStats:
+    """Lo que el análisis necesita del espectro, reducido frame a frame (sin guardar el espectrograma entero)."""
+
+    bands_lin: np.ndarray  # (n_frames, n_bands)
+    bass_raw: np.ndarray
+    mid_raw: np.ndarray
+    treble_raw: np.ndarray
+    rms_raw: np.ndarray
+    flux: np.ndarray
+    kick_flux: np.ndarray
+
+
+def _spectral_stats(
+    signal: np.ndarray, n_frames: int, hop: float, fft_size: int, sr: int, W: np.ndarray,
+    chunk: int = CHUNK_FRAMES, progress: Optional[Callable[[float], None]] = None,
+    cancel=None,
+) -> _SpectralStats:
+    """STFT por bloques de `chunk` frames. Cada ventana va centrada en i*hop con ceros fuera de la señal.
+
+    Antes se construía la matriz de todas las ventanas y su FFT de una vez: ~190 MB de RAM por minuto de audio
+    (una mezcla de 1 h no cabía en 8 GB). Por bloques el pico es de unas decenas de MB y el resultado es idéntico.
+    """
+    n = len(signal)
     half = fft_size // 2
-    padded = np.pad(signal, (half, fft_size), mode="constant")
-    starts = np.round(np.arange(n_frames) * hop).astype(np.int64)
-    idx = starts[:, None] + np.arange(fft_size)[None, :]
-    return padded[idx]
+    window = np.hanning(fft_size).astype(np.float32)
+    freqs = np.fft.rfftfreq(fft_size, 1.0 / sr)
+
+    def mask(lo: float, hi: float) -> np.ndarray:
+        return (freqs >= lo) & (freqs < hi)
+
+    m_bass, m_mid, m_treble = mask(20.0, 160.0), mask(160.0, 2500.0), mask(2500.0, min(16000.0, sr / 2))
+    m_low = freqs < 150.0
+    out = _SpectralStats(
+        bands_lin=np.empty((n_frames, W.shape[0]), np.float32),
+        bass_raw=np.zeros(n_frames, np.float32), mid_raw=np.zeros(n_frames, np.float32), treble_raw=np.zeros(n_frames, np.float32),
+        rms_raw=np.empty(n_frames, np.float32), flux=np.empty(n_frames, np.float32), kick_flux=np.empty(n_frames, np.float32),
+    )
+    prev_log: Optional[np.ndarray] = None
+    prev_low: Optional[np.ndarray] = None
+    offsets = np.arange(fft_size)[None, :]
+    for c0 in range(0, n_frames, max(int(chunk), 1)):
+        if cancel is not None and cancel.is_set():
+            raise AnalysisCancelled("Análisis cancelado")
+        c1 = min(c0 + max(int(chunk), 1), n_frames)
+        starts = np.round(np.arange(c0, c1) * hop).astype(np.int64) - half  # en muestras de la señal original
+        lo, hi = max(int(starts[0]), 0), min(int(starts[-1]) + fft_size, n)
+        seg = signal[lo:max(hi, lo)]
+        span = int(starts[-1]) + fft_size - int(starts[0])  # muestras que cubren las ventanas del bloque
+        pad_l = lo - int(starts[0])  # ceros antes del principio de la señal
+        segp = np.pad(seg, (pad_l, max(span - pad_l - len(seg), 0)))  # y después del final
+        frames = segp[(starts - starts[0])[:, None] + offsets]
+        spec = np.abs(np.fft.rfft(frames * window, axis=1)).astype(np.float32)
+        spec *= 2.0 / fft_size
+        sl = slice(c0, c1)
+        out.bands_lin[sl] = spec @ W.T
+        for m, dest in ((m_bass, out.bass_raw), (m_mid, out.mid_raw), (m_treble, out.treble_raw)):
+            if np.any(m):
+                dest[sl] = np.sqrt(np.mean(spec[:, m] ** 2, axis=1))
+        out.rms_raw[sl] = np.sqrt(np.mean(frames**2, axis=1))
+        log_spec = np.log1p(spec * 200.0)
+        out.flux[sl] = np.sum(np.maximum(np.diff(log_spec, axis=0, prepend=log_spec[:1] if prev_log is None else prev_log), 0.0), axis=1)
+        low_log = np.log1p(spec[:, m_low] * 400.0)
+        out.kick_flux[sl] = np.sum(np.maximum(np.diff(low_log, axis=0, prepend=low_log[:1] if prev_low is None else prev_low), 0.0), axis=1)
+        prev_log, prev_low = log_spec[-1:], low_log[-1:]
+        if progress is not None:
+            progress(c1 / n_frames)
+    return out
 
 
 def gaussian_smooth_axis1(x: np.ndarray, sigma: float) -> np.ndarray:
@@ -255,31 +337,42 @@ def estimate_bpm(onset: np.ndarray, fps: float, bpm_min: float = 60.0, bpm_max: 
     return float(60.0 * fps / lags[best])
 
 
-def analyze(cfg: AudioConfig, fps: float, waveform: Optional[np.ndarray] = None, sr: int = DEFAULT_SR) -> AudioFeatures:
-    """Analiza el audio del proyecto y devuelve características por frame de video."""
+def analyze(
+    cfg: AudioConfig, fps: float, waveform: Optional[np.ndarray] = None, sr: int = DEFAULT_SR, *,
+    progress: Optional[Callable[[float], None]] = None, cancel=None, chunk: int = CHUNK_FRAMES,
+) -> AudioFeatures:
+    """Analiza el audio del proyecto y devuelve características por frame de video.
+
+    `progress(fracción)` se llama durante el análisis (0..1) y `cancel` (threading.Event) lo interrumpe con
+    AnalysisCancelled. La memoria usada no crece con la duración más allá de la propia señal.
+    """
+    own = waveform is None  # la señal la cargamos aquí: se puede normalizar en el sitio, sin otra copia
     if waveform is None:
-        waveform = load_audio(cfg.file, sr=sr, start=cfg.start, duration=cfg.duration)
+        if progress is not None:
+            progress(0.0)
+        waveform = load_audio(cfg.file, sr=sr, start=cfg.start, duration=cfg.duration, cancel=cancel)
+    if cancel is not None and cancel.is_set():
+        raise AnalysisCancelled("Análisis cancelado")
     waveform = np.asarray(waveform, dtype=np.float32)
     if waveform.ndim > 1:
         waveform = waveform.mean(axis=1)
+        own = True
+    if not (own and waveform.flags.writeable):
+        waveform = np.array(waveform, dtype=np.float32)  # no tocar el array de quien llama
     peak = float(np.max(np.abs(waveform))) if len(waveform) else 0.0
     if peak > 0:
-        waveform = waveform / peak  # normaliza el pico a 1
+        waveform *= np.float32(1.0 / peak)  # normaliza el pico a 1
 
     duration = len(waveform) / sr
     n_frames = max(int(np.ceil(duration * fps)), 1)
     hop = sr / fps
     fft_size = int(cfg.fft_size)
-    frames = _frame_matrix(waveform, n_frames, hop, fft_size)
-    window = np.hanning(fft_size).astype(np.float32)
-    spec = np.abs(np.fft.rfft(frames * window, axis=1)).astype(np.float32)  # (n_frames, n_bins)
-    spec *= 2.0 / fft_size
-    n_bins = spec.shape[1]
-    freqs = np.fft.rfftfreq(fft_size, 1.0 / sr)
+    n_bins = fft_size // 2 + 1
 
-    # ---- bandas log-espaciadas
+    # ---- bandas log-espaciadas (la STFT se hace por bloques)
     W, centers = _band_matrix(n_bins, sr, fft_size, cfg.bands, cfg.fmin, cfg.fmax)
-    bands_lin = spec @ W.T  # (n_frames, n_bands)
+    stats = _spectral_stats(waveform, n_frames, hop, fft_size, sr, W, chunk=chunk, progress=progress, cancel=cancel)
+    bands_lin = stats.bands_lin
     bands_db = 20.0 * np.log10(bands_lin + 1e-6)
     if cfg.normalize == "per_band":
         bands_norm = normalize_percentile(bands_db, 5.0, 99.5, axis=0)
@@ -296,33 +389,22 @@ def analyze(cfg: AudioConfig, fps: float, waveform: Optional[np.ndarray] = None,
     spectrum = attack_release(bands_norm, cfg.smoothing.attack, cfg.smoothing.release)
 
     # ---- energía por rangos
-    def band_energy(lo: float, hi: float) -> np.ndarray:
-        m = (freqs >= lo) & (freqs < hi)
-        if not np.any(m):
-            return np.zeros(n_frames, np.float32)
-        return np.sqrt(np.mean(spec[:, m] ** 2, axis=1)).astype(np.float32)
-
-    bass_raw = band_energy(20.0, 160.0)
-    mid_raw = band_energy(160.0, 2500.0)
-    treble_raw = band_energy(2500.0, min(16000.0, sr / 2))
+    bass_raw, mid_raw, treble_raw = stats.bass_raw, stats.mid_raw, stats.treble_raw
     bass = attack_release(normalize_percentile(bass_raw, 1.0, 99.0), 0.8, cfg.smoothing.release)
     mid = attack_release(normalize_percentile(mid_raw, 1.0, 99.0), 0.8, cfg.smoothing.release)
     treble = attack_release(normalize_percentile(treble_raw, 1.0, 99.0), 0.8, cfg.smoothing.release)
 
-    rms_raw = np.sqrt(np.mean(frames**2, axis=1)).astype(np.float32)
+    rms_raw = stats.rms_raw
     rms = attack_release(normalize_percentile(rms_raw, 1.0, 99.5), 0.8, cfg.smoothing.release)
 
     # ---- onsets (flujo espectral) y beats
-    log_spec = np.log1p(spec * 200.0)
-    flux = np.sum(np.maximum(np.diff(log_spec, axis=0, prepend=log_spec[:1]), 0.0), axis=1)
+    flux = stats.flux
     onset = normalize_percentile(moving_average(flux, max(int(fps / 30), 1)), 5.0, 99.5)
     beats = _pick_peaks(onset, fps, cfg.beat_sensitivity, cfg.min_beat_interval)
     beat_env = decay_envelope(beats.astype(np.float32), fps, 0.18)
 
     # ---- kick: onsets sólo en graves (ideal para "golpes" de bass en dubstep/dnb)
-    low = freqs < 150.0
-    low_log = np.log1p(spec[:, low] * 400.0)
-    kick_flux = np.sum(np.maximum(np.diff(low_log, axis=0, prepend=low_log[:1]), 0.0), axis=1)
+    kick_flux = stats.kick_flux
     kick_strength = normalize_percentile(moving_average(kick_flux, max(int(fps / 30), 1)), 5.0, 99.5)
     kick_onsets = _pick_peaks(kick_strength, fps, cfg.beat_sensitivity, cfg.min_beat_interval)
     kick_amp = np.where(kick_onsets, np.clip(bass_raw / max(np.percentile(bass_raw, 99.0), 1e-6), 0.3, 1.0), 0.0)

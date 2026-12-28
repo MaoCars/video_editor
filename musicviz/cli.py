@@ -29,9 +29,9 @@ def _load_project(path: Path) -> ProjectConfig:
 def _analyze(project: ProjectConfig):
     from .render.engine import analyze_project
 
-    with console.status("Analizando audio..."):
+    with console.status("Analizando audio...") as status:
         t0 = time.perf_counter()
-        features = analyze_project(project)
+        features = analyze_project(project, progress=lambda f: status.update(f"Analizando audio... {100 * f:.0f} %"))
     console.print(f"Audio: {project.audio.file}  ·  {features.duration:.1f}s  ·  {features.n_frames} frames @ {features.fps:g} fps  ·  BPM≈{features.bpm:.0f}  ·  beats={int(features.beats.sum())}  ·  kicks={int(features.kick_onsets.sum())}  ({time.perf_counter() - t0:.1f}s)")
     return features
 

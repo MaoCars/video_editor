@@ -446,6 +446,7 @@ class App(tk.Tk):
         self._play_thread: Optional[threading.Thread] = None
         self._rendering = False
         self._cancel_event = threading.Event()
+        self._analyzing = False  # análisis del audio en curso (el botón Cancelar también lo detiene)
         self._photo: Optional[ImageTk.PhotoImage] = None
         self._suspend_traces = False
         self._undo: list[str] = []  # historial de deshacer/rehacer: instantáneas JSON del proyecto
@@ -1420,11 +1421,18 @@ class App(tk.Tk):
 
     def _service_features(self, svc: RenderService, project: ProjectConfig) -> AudioFeatures:
         """Características del audio desde el hilo de render (analiza o usa la caché si hace falta)."""
-        return svc.features_for(
-            project,
-            on_analyzing=lambda: self._queue.put(("status", "Analizando audio…")),
-            on_ready=lambda feats: self._queue.put(("features", feats)),
-        )
+        from ..audio.analysis import AnalysisCancelled
+
+        try:
+            return svc.features_for(
+                project,
+                on_analyzing=lambda: self._queue.put(("analysis_progress", 0.0)),
+                on_ready=lambda feats: self._queue.put(("features", feats)),
+                on_progress=lambda f: self._queue.put(("analysis_progress", f)),
+            )
+        except AnalysisCancelled:
+            self._queue.put(("analysis_cancelled", None))
+            raise
 
     def _get_features_for(self, project: ProjectConfig) -> AudioFeatures:
         """Características para hilos ajenos al de render (exportación): reutiliza las del servicio o analiza."""
@@ -1434,8 +1442,8 @@ class App(tk.Tk):
             return feats
         from ..render.engine import analyze_project
 
-        self._queue.put(("status", "Analizando audio…"))
-        feats = analyze_project(project)
+        self._queue.put(("analysis_progress", 0.0))
+        feats = analyze_project(project, progress=lambda f: self._queue.put(("analysis_progress", f)), cancel=self._cancel_event)
         self._queue.put(("features", feats))
         return feats
 
@@ -1701,6 +1709,7 @@ class App(tk.Tk):
             return
         self._playing = True
         self.play_btn.configure(text="■ Detener")
+        self.renderer.retry_analysis()  # pulsar Reproducir vuelve a analizar un audio cuyo análisis se canceló
         project = self.project.model_copy(deep=True)
         start = float(self.time_var.get())
         loop = self._loop_range()
@@ -1860,8 +1869,11 @@ class App(tk.Tk):
                 if not audio_ok:
                     time.sleep(0.001)
         except Exception as exc:  # noqa: BLE001
-            self._queue.put(("error", f"Reproducción: {exc}"))
-            traceback.print_exc()
+            from ..audio.analysis import AnalysisCancelled
+
+            if not isinstance(exc, AnalysisCancelled):  # cancelado: ya se avisó en la barra de estado
+                self._queue.put(("error", f"Reproducción: {exc}"))
+                traceback.print_exc()
         finally:
             self._queue.put(("play_end", None))
 
@@ -1953,12 +1965,19 @@ class App(tk.Tk):
             messagebox.showwarning(head, "\n".join(lines), parent=self)
 
     def _cancel_render(self):
-        if self._rendering and messagebox.askyesno("Cancelar render", "¿Cancelar el render en curso? Se borrará el archivo parcial.", parent=self):
-            self._cancel_event.set()
+        if self._rendering:
+            if messagebox.askyesno("Cancelar render", "¿Cancelar el render en curso? Se borrará el archivo parcial.", parent=self):
+                self._cancel_event.set()
+                self.cancel_btn.configure(state="disabled")
+                self._set_status("Cancelando…")
+        elif self._analyzing:
+            self.renderer.cancel_analysis()
             self.cancel_btn.configure(state="disabled")
-            self._set_status("Cancelando…")
+            self._set_status("Cancelando el análisis…")
 
     def _render_worker(self, project: ProjectConfig, start: float, duration: Optional[float], scale: float):
+        from ..audio.analysis import AnalysisCancelled
+
         try:
             from ..render.exporter import ExportCancelled, export_video
 
@@ -1970,7 +1989,7 @@ class App(tk.Tk):
                 progress=lambda d, t: self._queue.put(("progress", (d, t, time.perf_counter() - t0))), cancel=self._cancel_event,
             )
             self._queue.put(("render_done", result))
-        except ExportCancelled:
+        except (ExportCancelled, AnalysisCancelled):
             self._queue.put(("render_cancelled", None))
         except Exception as exc:  # noqa: BLE001
             self._queue.put(("render_error", str(exc)))
@@ -1993,7 +2012,18 @@ class App(tk.Tk):
                     continue
                 if kind == "status":
                     self._set_status(payload)
+                elif kind == "analysis_progress":
+                    self._analyzing = True
+                    pct = f"{100 * payload:.0f} %" if payload > 0 else "leyendo el archivo"
+                    self._set_status(f"{self._batch_prefix}Analizando el audio… {pct}" + ("" if self._rendering else " · ✖ Cancelar lo detiene"))
+                    if not self._rendering:
+                        self.progress.configure(maximum=100, value=100 * payload)
+                        self.cancel_btn.configure(state="normal")
+                elif kind == "analysis_cancelled":
+                    self._analysis_ended()
+                    self._set_status("Análisis cancelado. Elige otro audio, o pulsa ▶ Reproducir para analizar este.")
                 elif kind == "features":
+                    self._analysis_ended()
                     self._features = payload
                     self._features_key = self.project.audio.model_dump_json() + f"|{self.project.output.fps}"
                     self.time_scale.configure(to=max(payload.duration, 0.1))
@@ -2062,6 +2092,12 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001 - un evento con error no debe detener el bucle de la interfaz
             traceback.print_exc()
         self.after(40, self._poll_queue)
+
+    def _analysis_ended(self):
+        self._analyzing = False
+        if not self._rendering:
+            self.progress.configure(value=0)
+            self.cancel_btn.configure(state="disabled")
 
     def _render_finished(self):
         self._rendering = False
